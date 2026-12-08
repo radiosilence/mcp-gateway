@@ -136,18 +136,22 @@ jobs:
               ;;
           esac
           touches() { printf '%s\n' "$files" | grep -E "$1" | grep -qvE '\.md$'; }
+          # A workflow change counts for every job on main, and on a pull request
+          # only for the workflow lint: a full run for every CI edit buys nothing
+          # main's own run does not catch.
+          github='|^\.github/'; [ "${{ github.event_name }}" != pull_request ] || github=
           if [ "$EVENT" != "workflow_dispatch" ] && [ "$release" = false ] && [ -n "$base" ] && files=$(git diff --name-only "$base" HEAD); then
             echo "changes since $(git rev-parse --short "$base"):"
             printf '%s\n' "$files" | sed 's/^/  /'
             # Anything cargo compiles or that decides how. The templates,
             # stylesheet, scripts and migrations are compiled into the binary.
-            touches '^src/|^templates/|^assets/|^migrations/|^Cargo\.(toml|lock)$|^\.cargo/|^rust-toolchain|^\.github/' || rust=false
+            touches '^src/|^templates/|^assets/|^migrations/|^Cargo\.(toml|lock)$|^\.cargo/|^rust-toolchain'"$github" || rust=false
             # The committed stylesheet: its source, the templates and code
             # Tailwind and kit-check read, the recipes and toolchain that
             # build it, and Cargo.lock, which names the koan-kit-web release
             # whose stylesheet it imports.
-            touches '^styles/|^templates/|^src/|^assets/|^mise-tasks/|^mise\.toml$|^Cargo\.lock$|^\.github/' || web=false
-            touches '^deploy/pulumi/|^\.github/' || package=false
+            touches '^styles/|^templates/|^src/|^assets/|^mise-tasks/|^mise\.toml$|^Cargo\.lock$'"$github" || web=false
+            touches '^deploy/pulumi/'"$github" || package=false
             # The image is the static binaries in a scratch layer. The Rust
             # jobs already check the code, so a pull request builds them and
             # the image only when the recipe or the dependencies changed (the
@@ -155,7 +159,7 @@ jobs:
             # does not); main whenever what they contain did, since CD ships
             # them.
             if [ "$EVENT" = "pull_request" ] || [ "$rust" = false ]; then
-              touches '^Dockerfile$|^Cargo\.(toml|lock)$|^\.cargo/|^rust-toolchain|^\.github/' || docker=false
+              touches '^Dockerfile$|^Cargo\.(toml|lock)$|^\.cargo/|^rust-toolchain'"$github" || docker=false
             fi
           fi
           {

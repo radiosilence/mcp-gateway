@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+#MISE description="Run the stack locally on http://localhost:8080"
+set -euo pipefail
+docker compose up --build

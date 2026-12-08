@@ -26,6 +26,9 @@ permissions:
   contents: read
 
 env:
+  # A task runs with the tools its job installed, never installing the rest
+  # of mise.toml on the way.
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
   CARGO_TERM_COLOR: always
   IMAGE: ghcr.io/radiosilence/mcp-gateway
 
@@ -35,7 +38,7 @@ env:
 # A run that may release is in a group of its own and is never cancelled, and
 # nor is a manual run, which is how a failed release is retried. The group is
 # chosen before any job runs, so it cannot ask `changes`. A push may release
-# when its head commit is titled `release: ` (as `just release` names its pull
+# when its head commit is titled `release: ` (as `mise run release` names its pull
 # request) or changes `Cargo.toml`: the second catches a version bump merged
 # under any other title, at the cost of also keeping a dependency change from
 # being cancelled.
@@ -143,7 +146,7 @@ jobs:
             # Tailwind and kit-check read, the recipes and toolchain that
             # build it, and Cargo.lock, which names the koan-kit-web release
             # whose stylesheet it imports.
-            touches '^styles/|^templates/|^src/|^assets/|^justfile$|^mise\.toml$|^Cargo\.lock$|^\.github/' || web=false
+            touches '^styles/|^templates/|^src/|^assets/|^mise-tasks/|^mise\.toml$|^Cargo\.lock$|^\.github/' || web=false
             touches '^deploy/pulumi/|^\.github/' || package=false
             # The image is the static binaries in a scratch layer. The Rust
             # jobs already check the code, so a pull request builds them and
@@ -264,7 +267,7 @@ jobs:
       - if: ${{ !cancelled() && steps.cache.outcome == 'success' }}
         run: cargo test --locked --all-features
 
-  # CHANGELOG.md is generated from changelog.d/ (scripts/changelog.py). A pull
+  # CHANGELOG.md is generated from changelog.d/ (mise-tasks/changelog/_default). A pull
   # request adds fragments without regenerating it, so only its fragments and
   # the released versions are checked; one that writes CHANGELOG.md, as a
   # release does, must write exactly what the fragments make. Every run: the
@@ -277,14 +280,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
-      - run: python3 -m unittest scripts/test_changelog.py
+      - run: mise-tasks/changelog/test
       - env:
           EVENT: ${{ github.event_name }}
         run: |
           if [ "$EVENT" = "pull_request" ] && git diff --name-only HEAD^1 HEAD | grep -qx CHANGELOG.md; then
-            python3 scripts/changelog.py --check
+            mise-tasks/changelog/_default --check
           else
-            python3 scripts/changelog.py --lint
+            mise-tasks/changelog/_default --lint
           fi
 
   # The script bundle and stylesheet are generated from web/ and the templates
@@ -304,7 +307,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@9e7f7633ff6f6d6048a9418a68d48f288f50eb14 # v4.2.3
-      - run: just css-fresh
+      - run: mise run css:fresh
 
   # The Pulumi component in deploy/pulumi. Typechecked and tested like the
   # crate, and gating the publish, so no chart is released that does not

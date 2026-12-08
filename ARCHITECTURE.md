@@ -164,8 +164,7 @@ once per MCP.
 
 Every control, status, notice, flash, empty state, disclosure and question is
 a koan-kit-web component; templates add layout utilities only. The stylesheet
-is compiled from the kit's source in the crate `Cargo.lock` names (`just
-css`, through the `styles/kit` link `just kit` makes), so the markup and the
+is compiled from the kit's source in the crate `Cargo.lock` names (`mise run web:css`, through the `styles/kit` link `mise run kit` makes), so the markup and the
 rules that draw it come from one release, and `kit-check` holds the templates
 and code to the kit. What the kit cannot yet express is tracked on
 radiosilence/koan#2365.

@@ -14,7 +14,7 @@ use koan_kit_web as kit;
 const CSS_PATH: &str = "/assets/app.css";
 const DATASTAR_PATH: &str = "/assets/datastar.js";
 
-/// The stylesheet `just css` compiles from `styles/` and the kit.
+/// The stylesheet `mise run web:css` compiles from `styles/` and the kit.
 const CSS_SOURCE: &str = include_str!("../../assets/app.css");
 
 static CSS: Asset = Asset::new(CSS_SOURCE.as_bytes(), "text/css; charset=utf-8");

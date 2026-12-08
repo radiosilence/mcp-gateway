@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+#MISE description="Stop and remove the stack"
+set -euo pipefail
+docker compose down

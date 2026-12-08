@@ -1,6 +1,5 @@
 [tools]
 rust = { version = "latest", components = "rustfmt,clippy" }
-just = "latest"
 actionlint = "1.7.12"
 shellcheck = "0.11.0"
 lefthook = "latest"
@@ -10,10 +9,10 @@ cloudflared = "latest"
 jq = "latest"
 # Runs the kit's kit-check.mjs.
 node = "24"
-# Compiles styles/ into the committed assets/app.css (`just css`). Exact,
+# Compiles styles/ into the committed assets/app.css (`mise run web:css`). Exact,
 # because CI checks the committed stylesheet against a rebuild.
 "github:tailwindlabs/tailwindcss" = "4.3.3"
-# Formats the askama templates (`just fmt`) and checks them in CI, as the editor does.
+# Formats the askama templates (`mise run fmt`) and checks them in CI, as the editor does.
 # Our own tool, so mise's wait before installing a new release is off: CI runs the
 # release the editor runs.
 "github:radiosilence/askama-analyzer" = { version = "latest", minimum_release_age = "0" }
@@ -25,57 +24,3 @@ node = "24"
 GATEWAY_HOST = "mcp.radiosilence.dev"
 AUTH_HOST = "auth.radiosilence.dev"
 TUNNEL_NAME = "mcp-gateway-dev"
-
-[tasks.up]
-description = "Run the stack locally on http://localhost:8080"
-run = "docker compose up --build"
-
-[tasks.down]
-description = "Stop and remove the stack"
-run = "docker compose down"
-
-[tasks.logs]
-description = "Tail all logs"
-run = "docker compose logs -f"
-
-[tasks.tunnel]
-description = "Provision the Cloudflare tunnel (idempotent) and run behind it"
-run = """
-set -eu
-mkdir -p cloudflared
-[ -f "$HOME/.cloudflared/cert.pem" ] || cloudflared tunnel login
-cloudflared tunnel list --output json | jq -e --arg n "$TUNNEL_NAME" '.[]|select(.name==$n)' >/dev/null || cloudflared tunnel create "$TUNNEL_NAME"
-UUID=$(cloudflared tunnel list --output json | jq -r --arg n "$TUNNEL_NAME" '.[]|select(.name==$n)|.id')
-cloudflared tunnel route dns "$TUNNEL_NAME" "$GATEWAY_HOST" || true
-cloudflared tunnel route dns "$TUNNEL_NAME" "$AUTH_HOST" || true
-rm -f cloudflared/creds.json cloudflared/config.yml
-install -m 600 "$HOME/.cloudflared/$UUID.json" cloudflared/creds.json
-cat > cloudflared/config.yml <<CFG
-tunnel: $UUID
-credentials-file: /etc/cloudflared/creds.json
-ingress:
-  - hostname: $GATEWAY_HOST
-    service: http://gateway:8080
-  - hostname: $AUTH_HOST
-    service: http://hydra:4444
-  - service: http_status:404
-CFG
-echo ">> GitHub OAuth app callback must be: https://$GATEWAY_HOST/auth/github/callback"
-export PUBLIC_URL="https://$GATEWAY_HOST"
-export HYDRA_ISSUER="https://$AUTH_HOST"
-docker compose --profile tunnel up --build
-"""
-
-[tasks.verify]
-description = "Check the OAuth discovery chain over the tunnel"
-run = """
-set -e
-echo "== protected-resource (gateway) =="
-curl -fsS "https://$GATEWAY_HOST/.well-known/oauth-protected-resource" | jq .
-echo "== /fastmail (expect 401) =="
-curl -s -o /dev/null -w "%{http_code}\\n" -X POST "https://$GATEWAY_HOST/fastmail" -H 'content-type: application/json' -d '{}'
-echo "== /caldav (expect 401) =="
-curl -s -o /dev/null -w "%{http_code}\\n" -X POST "https://$GATEWAY_HOST/caldav" -H 'content-type: application/json' -d '{}'
-echo "== openid-configuration (hydra) =="
-curl -fsS "https://$AUTH_HOST/.well-known/openid-configuration" | jq '{issuer,registration_endpoint,token_endpoint,jwks_uri}'
-"""

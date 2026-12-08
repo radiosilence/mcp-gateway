@@ -107,7 +107,7 @@ which koan, séanced and jaritanet's auth pages share: its components write the
 markup, and its stylesheet, compiled from the crate's own source, draws it, so
 one version in `Cargo.lock` names both. `styles/app.css` holds only the
 gateway's cyan accent and a tone for a status the backend could not confirm.
-**After changing a template or `styles/`, run `just css`** and commit
+**After changing a template or `styles/`, run `mise run web:css`** and commit
 `assets/app.css`; CI rebuilds it and fails if it differs, and kit-check fails
 on a class outside the kit. ARCHITECTURE.md describes how the web UI is put
 together.
@@ -354,7 +354,7 @@ be on an exact version and read
 
 Every change adds a fragment under `changelog.d/unreleased/` rather than
 editing `CHANGELOG.md`, which is generated from them (`changelog.d/README.md`).
-`just release patch|minor|major`, or the Release workflow, opens a release PR
+`mise run release patch|minor|major`, or the Release workflow, opens a release PR
 that bumps `Cargo.toml`, `deploy/pulumi/package.json` and `APP_VERSION`
 together — CI refuses a release where the three disagree — and turns the
 fragments into the version's changelog section. Merging it cuts the semver

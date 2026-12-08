@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+#MISE description="Provision the Cloudflare tunnel (idempotent) and run behind it"
+set -eu
+mkdir -p cloudflared
+[ -f "$HOME/.cloudflared/cert.pem" ] || cloudflared tunnel login
+cloudflared tunnel list --output json | jq -e --arg n "$TUNNEL_NAME" '.[]|select(.name==$n)' >/dev/null || cloudflared tunnel create "$TUNNEL_NAME"
+UUID=$(cloudflared tunnel list --output json | jq -r --arg n "$TUNNEL_NAME" '.[]|select(.name==$n)|.id')
+cloudflared tunnel route dns "$TUNNEL_NAME" "$GATEWAY_HOST" || true
+cloudflared tunnel route dns "$TUNNEL_NAME" "$AUTH_HOST" || true
+rm -f cloudflared/creds.json cloudflared/config.yml
+install -m 600 "$HOME/.cloudflared/$UUID.json" cloudflared/creds.json
+cat > cloudflared/config.yml <<CFG
+tunnel: $UUID
+credentials-file: /etc/cloudflared/creds.json
+ingress:
+  - hostname: $GATEWAY_HOST
+    service: http://gateway:8080
+  - hostname: $AUTH_HOST
+    service: http://hydra:4444
+  - service: http_status:404
+CFG
+echo ">> GitHub OAuth app callback must be: https://$GATEWAY_HOST/auth/github/callback"
+export PUBLIC_URL="https://$GATEWAY_HOST"
+export HYDRA_ISSUER="https://$AUTH_HOST"
+docker compose --profile tunnel up --build

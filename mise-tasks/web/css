@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Compile the dashboard's stylesheet from styles/ and the kit's source"
+#MISE depends=["kit"]
+#
+# Compile the dashboard's stylesheet from styles/ and the kit's source. Committed because the binary embeds it; the
+# binary serves the kit's typeface from the crate.
+set -euo pipefail
+tailwindcss --optimize --input styles/app.css --output assets/app.css
+node styles/kit/kit-check.mjs templates src

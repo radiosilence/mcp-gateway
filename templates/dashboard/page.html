@@ -2,13 +2,11 @@
     filter kit::wrap(
         kit::TopBar::new("MCP Gateway", "/dashboard")
             .in_place()
-            .release(
-                kit::Release::new(
-                    "mcp-gateway",
-                    self.version(),
-                    "https://github.com/radiosilence/mcp-gateway",
-                ),
-            ),
+            .release(kit::Release::new(
+                "mcp-gateway",
+                self.version(),
+                "https://github.com/radiosilence/mcp-gateway",
+            )),
     )
 %}
   <span class="min-w-0 truncate text-muted"><span class="max-sm:sr-only">signed in as </span><span class="text-ink">{{ login }}</span></span>

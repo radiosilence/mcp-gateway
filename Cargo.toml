@@ -71,6 +71,3 @@ mimalloc = "0.1.52"
 strip = true
 lto = "thin"
 codegen-units = 16
-
-[patch.crates-io]
-koan-kit-web = { git = "https://github.com/radiosilence/koan", branch = "version-in-header" }

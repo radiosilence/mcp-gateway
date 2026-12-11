@@ -1,0 +1,1 @@
+- **The dashboard has a top bar, with the version under the name,** which stays in view as the page scrolls. The version was in the footer.

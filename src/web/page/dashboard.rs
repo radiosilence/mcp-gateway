@@ -34,6 +34,12 @@ struct DashboardPage {
     panels: Vec<Html>,
 }
 
+impl DashboardPage {
+    fn version(&self) -> &'static str {
+        crate::VERSION
+    }
+}
+
 impl Page for Dashboard {
     const TITLE: &'static str = "Dashboard · MCP Gateway";
     type Args = PageSession;

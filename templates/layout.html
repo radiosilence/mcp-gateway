@@ -11,14 +11,6 @@
   <body data-signals="{{ signals }}">
     {{ kit::SkipLink::new("Skip to content", "main") }}
     {{ main }}
-    {{
-        kit::Footer::new()
-            .body(kit::Release::new(
-                "mcp-gateway",
-                self.version(),
-                "https://github.com/radiosilence/mcp-gateway",
-            ))
-    }}
     {{ kit::Confirm::new("Cancel") }}
     {{ kit::Navigation::new() }}
     {{ self.flash() }}

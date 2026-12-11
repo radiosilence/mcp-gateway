@@ -58,10 +58,6 @@ impl Layout {
         assets::css_url()
     }
 
-    fn version(&self) -> &'static str {
-        crate::VERSION
-    }
-
     fn flash(&self) -> kit::Flash<'static> {
         flash_region()
     }

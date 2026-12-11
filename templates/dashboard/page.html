@@ -1,11 +1,19 @@
-<div class="mx-auto max-w-2xl px-4 py-10">
-  <header class="flex items-start justify-between gap-4">
-    <div>
-      <h1 class="mb-1">MCP Gateway</h1>
-      <p class="my-0 text-meta text-muted">signed in as <span class="text-ink">{{ login }}</span></p>
-    </div>
-    {{ kit::Button::quiet("Sign out").post("/logout") }}
-  </header>
+{%
+    filter kit::wrap(
+        kit::TopBar::new("MCP Gateway", "/dashboard")
+            .in_place()
+            .release(kit::Release::new(
+                "mcp-gateway",
+                self.version(),
+                "https://github.com/radiosilence/mcp-gateway",
+            )),
+    )
+%}
+  <span class="min-w-0 truncate text-muted"><span class="max-sm:sr-only">signed in as </span><span class="text-ink">{{ login }}</span></span>
+  {{ kit::Button::quiet("Sign out").post("/logout") }}
+{% endfilter %}
+<h1 class="sr-only">MCP Gateway</h1>
+<div class="mx-auto max-w-2xl px-4 py-6">
   {%- if panels.is_empty() %}
     {{
         kit::Empty::new("No MCPs configured")

@@ -34,7 +34,7 @@ use crate::crypto::Cipher;
 use crate::state::AppState;
 use crate::store::Store;
 
-/// Shown in each page's footer; the same string as the image tag and release.
+/// Shown in the dashboard's top bar; the same string as the image tag and release.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Everything comes from this origin and nothing is inline; `data:` covers the

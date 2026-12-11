@@ -1672,8 +1672,14 @@
     }
   }
 
-  .topbar > .wordmark {
+  .topbar > .wordmark, .topbar > .mark {
     margin-inline-end: auto;
+  }
+
+  .mark {
+    flex: none;
+    justify-items: start;
+    display: grid;
   }
 
   .footer {
@@ -1807,6 +1813,27 @@
     white-space: nowrap;
     flex: none;
     margin-bottom: 0;
+  }
+
+  .topbar:has( > .tabs) {
+    border-bottom-style: var(--tw-border-style);
+    border-bottom-width: 0;
+    flex-wrap: wrap;
+    padding-bottom: 0;
+  }
+
+  .topbar > .tabs {
+    margin-inline: calc(var(--spacing) * -4);
+    margin-top: calc(var(--spacing) * -1);
+    border-top-style: var(--tw-border-style);
+    border-top-width: 1px;
+    border-color: var(--rule);
+    background-color: var(--surface);
+    width: calc(100% + 2rem);
+    max-width: none;
+    padding-inline: calc(var(--spacing) * 4);
+    padding-top: calc(var(--spacing) * 2);
+    flex: none;
   }
 
   .tab > a {
@@ -1943,6 +1970,18 @@
 }
 
 @layer utilities {
+  .sr-only {
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border-width: 0;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    position: absolute;
+    overflow: hidden;
+  }
+
   .static {
     position: static;
   }
@@ -2013,10 +2052,6 @@
     margin-bottom: 0;
   }
 
-  .mb-1 {
-    margin-bottom: var(--spacing);
-  }
-
   .flex {
     display: flex;
   }
@@ -2053,12 +2088,12 @@
     max-width: var(--container-form);
   }
 
-  .items-center {
-    align-items: center;
+  .min-w-0 {
+    min-width: 0;
   }
 
-  .items-start {
-    align-items: flex-start;
+  .items-center {
+    align-items: center;
   }
 
   .justify-between {
@@ -2073,6 +2108,12 @@
     gap: calc(var(--spacing) * 4);
   }
 
+  .truncate {
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
   .p-8 {
     padding: calc(var(--spacing) * 8);
   }
@@ -2081,8 +2122,8 @@
     padding-inline: calc(var(--spacing) * 4);
   }
 
-  .py-10 {
-    padding-block: calc(var(--spacing) * 10);
+  .py-6 {
+    padding-block: calc(var(--spacing) * 6);
   }
 
   .text-center {
@@ -2118,6 +2159,20 @@
 
   .filter {
     filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, );
+  }
+
+  @media not all and (min-width: 40rem) {
+    .max-sm\:sr-only {
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border-width: 0;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      position: absolute;
+      overflow: hidden;
+    }
   }
 }
 

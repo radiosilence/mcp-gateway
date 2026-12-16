@@ -152,16 +152,14 @@ jobs:
             # whose stylesheet it imports.
             touches '^styles/|^templates/|^src/|^assets/|^mise-tasks/|^mise\.toml$|^Cargo\.lock$'"$github" || web=false
             touches '^deploy/pulumi/'"$github" || package=false
-            # The image is the static binaries in a scratch layer. The Rust
-            # jobs already check the code, so a pull request builds them and
-            # the image only when the recipe or the dependencies changed (the
-            # musl build of a C dependency can break where the glibc one
-            # does not); main whenever what they contain did, since CD ships
-            # them.
-            if [ "$EVENT" = "pull_request" ] || [ "$rust" = false ]; then
+            # The image is the static binaries in a scratch layer: whenever
+            # what they contain changed, since CD ships them.
+            if [ "$rust" = false ]; then
               touches '^Dockerfile$|^Cargo\.(toml|lock)$|^\.cargo/|^rust-toolchain'"$github" || docker=false
             fi
           fi
+          # A pull request builds nothing, a release's included: main does.
+          [ "$EVENT" != pull_request ] || docker=false
           {
             echo "rust=$rust"
             echo "web=$web"
@@ -435,12 +433,11 @@ jobs:
           name: mcp-gateway-linux-${{ matrix.arch }}-musl
           path: mcp-gateway-linux-${{ matrix.arch }}-musl.tar.gz
 
-  # The binaries above in a scratch image, for both architectures. A pull
-  # request builds it to prove it builds. Main pushes it under the commit, in
-  # parallel with the checks: nothing deploys a commit tag, and CD moves
-  # `main`, and a release's version tags and `latest`, onto it only once
-  # `Checks` has passed. The image has no RUN step, so it needs no emulation
-  # and no layer cache.
+  # The binaries above in a scratch image, for both architectures. Main pushes
+  # it under the commit, in parallel with the checks: nothing deploys a commit
+  # tag, and CD moves `main`, and a release's version tags and `latest`, onto
+  # it only once `Checks` has passed. The image has no RUN step, so it needs
+  # no emulation and no layer cache.
   container:
     name: Container image
     runs-on: ubuntu-latest

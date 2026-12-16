@@ -40,4 +40,6 @@ The `changes` job decides from the diff which domains a change touches (`rust`, 
 
 Each domain is an allowlist of paths in `changes`. To add one, add its output and its `touches` line there, gate the new jobs on it with a job-level `if:`, and add them to `Checks`' `needs`. A new top-level directory of code is invisible to CI until a domain lists it.
 
+A pull request is for review and runs the checks alone, on Linux; every build runs on main, so a change that only breaks a build shows there.
+
 The static binaries are built once per architecture (`build`), on pinned runners, and the image only copies them in (`container`, context `dist/`). Main pushes it as `:<sha>` during CI; CD moves `main` and `sha-<short>` onto it, and on a release the version tags.

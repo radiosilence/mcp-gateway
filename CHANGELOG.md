@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.20.8
+
+### Changed
+
+- **koan-kit-web 0.22.0.** The dashboard and the sign-in page take the kit's current look: fields on a ground of their own with no outline, 16px of padding in a panel, and a top bar that blurs what scrolls beneath it. Each MCP on the dashboard is drawn by the kit's `Card` rather than by markup of the gateway's own.
+- **Icons answer a press.** A control's icon moves as its verb means once it is let go, and stands still with reduced motion. A sheet's and a question's buttons are now in its head, in reach above long content (koan-kit-web 0.24).
+
+### Internal
+
+- **Pull requests run the checks and build nothing.** The release binaries and the container image are built on `main` alone, where they were already built again after every merge, so a pull request no longer holds the arm64 runners.
+
 ## 0.20.7
 
 ### Changed

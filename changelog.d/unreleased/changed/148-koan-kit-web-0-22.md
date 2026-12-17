@@ -1,0 +1,1 @@
+- **koan-kit-web 0.22.0.** The dashboard and the sign-in page take the kit's current look: fields on a ground of their own with no outline, 16px of padding in a panel, and a top bar that blurs what scrolls beneath it. Each MCP on the dashboard is drawn by the kit's `Card` rather than by markup of the gateway's own.

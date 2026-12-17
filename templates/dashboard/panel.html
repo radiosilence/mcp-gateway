@@ -1,23 +1,18 @@
-<section id="{{ self.id() }}" class="panel mt-6">
-  <div class="flex items-center justify-between gap-4">
-    {#- The name is the registry's, so it keeps its case. -#}
-    <h2 class="my-0 normal-case">{{ name }}</h2>
-    {{ badge }}
-  </div>
+{% filter kit::wrap(kit::Card::new(name).status(badge.status()).id(self.id()).class("mt-6")) %}
   {%- match connection %}
     {%- when Connection::Unconfigured { form, help } %}
       {%- if let Some(help) = help %}
-        <p class="mt-2 mb-0 text-meta text-muted">Get credentials: {{ kit::Link::new(help, help).attr("target", "_blank").attr("rel", "noreferrer") }}</p>
+        <p class="about">Get credentials: {{ kit::Link::new(help, help).attr("target", "_blank").attr("rel", "noreferrer") }}</p>
       {%- endif %}
       {{ form }}
     {%- when Connection::Open { connector, settings } %}
-      <p class="mt-2 mb-0 text-meta text-muted">No credentials needed. Add it to Claude:</p>
+      <p class="about">No credentials needed. Add it to Claude:</p>
       {{ connector }}
       {%- if !settings.is_empty() %}
         <div class="mt-4 grid gap-4">{% for s in settings %}{{ s }}{% endfor %}</div>
       {%- endif %}
     {%- when Connection::Configured { updated_ms, connector, settings, form } %}
-      <p class="mt-2 mb-0 text-meta text-muted">Credentials set · updated {{ kit::Time::millis(updated_ms).relative() }}. Add it to Claude:</p>
+      <p class="about">Credentials set · updated {{ kit::Time::millis(updated_ms).relative() }}. Add it to Claude:</p>
       {{ connector }}
       {%- if !settings.is_empty() %}
         <div class="mt-4 grid gap-4">{% for s in settings %}{{ s }}{% endfor %}</div>
@@ -33,4 +28,4 @@
               .yes_bad()
       }}</div>
   {%- endmatch %}
-</section>
+{% endfilter %}

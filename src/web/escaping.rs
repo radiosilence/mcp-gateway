@@ -171,8 +171,9 @@ async fn every_answer_escapes_what_others_control_exactly_once() {
         .unwrap()
         // What the kit's components write.
         .elements([
-            "a", "button", "details", "dialog", "div", "form", "input", "label", "option", "p",
-            "section", "select", "small", "span", "summary", "svg",
+            "a", "article", "button", "details", "dialog", "div", "form", "header", "input",
+            "label", "option", "p", "section", "select", "small", "span", "strong", "summary",
+            "svg",
         ]);
     let shown = escaped(HOSTILE);
     let mut found = Vec::new();

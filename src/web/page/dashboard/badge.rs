@@ -76,21 +76,19 @@ impl Badge {
         STATUS.replace("{mcp}", &self.mcp)
     }
 
-    fn checking(&self) -> bool {
-        self.state == BadgeState::Checking
-    }
-
-    /// The badge once settled.
-    fn settled(&self) -> kit::Status<'static> {
-        match self.state {
-            BadgeState::Checking => kit::Status::wait("Checking…"),
+    /// The badge as the panel's card and its own answer both draw it. Checking,
+    /// it loads its answer.
+    pub(super) fn status(&self) -> kit::Status<'static> {
+        let status = match self.state {
+            BadgeState::Checking => kit::Status::wait("Checking…").loads(self.url()),
             BadgeState::NotConfigured => kit::Status::warn("Not configured"),
             BadgeState::Connected => kit::Status::ok("Connected"),
             BadgeState::Rejected { no_auth: true } => kit::Status::bad("Backend signed out"),
             BadgeState::Rejected { no_auth: false } => kit::Status::bad("Credentials rejected"),
             BadgeState::Unknown { no_auth: true } => kit::Status::neutral("Status unknown"),
             BadgeState::Unknown { no_auth: false } => kit::Status::neutral("Configured"),
-        }
+        };
+        status.id(self.id())
     }
 }
 

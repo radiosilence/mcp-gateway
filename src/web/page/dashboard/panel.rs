@@ -31,7 +31,7 @@ pub(in crate::web) const DISCONNECT: &str = "/dashboard/{mcp}/disconnect";
 pub(super) struct Panel {
     mcp: String,
     name: String,
-    badge: Html,
+    badge: Badge,
     connection: Connection,
 }
 
@@ -238,7 +238,7 @@ impl Panel {
         Self {
             mcp: mcp.id.clone(),
             name: mcp.name.clone(),
-            badge: Badge::of(s, sub, mcp, meta).draw(),
+            badge: Badge::of(s, sub, mcp, meta),
             connection,
         }
     }

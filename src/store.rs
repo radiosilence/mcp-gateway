@@ -365,7 +365,7 @@ mod tests {
             ("username".to_string(), "me@icloud.com".to_string()),
             ("password".to_string(), "abcd-efgh".to_string()),
         ]);
-        assert_eq!(decode_secret(&encode_secret(&values), "username"), values);
+        assert_eq!(decode_secret(&encode_secret(&values)).unwrap(), values);
     }
 
     #[test]
@@ -469,6 +469,10 @@ mod tests {
 
     #[test]
     fn empty_sets_round_trip_to_empty() {
-        assert!(decode_secret(&encode_secret(&CredentialSet::new()), "token").is_empty());
+        assert!(
+            decode_secret(&encode_secret(&CredentialSet::new()))
+                .unwrap()
+                .is_empty()
+        );
     }
 }

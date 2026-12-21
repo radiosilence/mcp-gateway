@@ -263,10 +263,7 @@ impl Panel {
 /// It replaces the panel rather than morphing into it, since a morph keeps
 /// what was typed into an input the server left empty, a secret included.
 async fn redrawn(s: &AppState, sub: &str, mcp: &Mcp) -> AppResult<Event> {
-    let stored = s
-        .store
-        .get_credentials_with_meta(sub, &mcp.id, mcp.primary_field())
-        .await?;
+    let stored = s.store.get_credentials_with_meta(sub, &mcp.id).await?;
     Ok(Panel::of(s, sub, mcp, stored)
         .draw()
         .patch()
@@ -289,7 +286,7 @@ pub(in crate::web) async fn save(
     let mcp = super::mcp(&s, &mcp_id)?;
     let saved = s
         .store
-        .update_credentials(&session.sub, &mcp.id, mcp.primary_field(), |stored| {
+        .update_credentials(&session.sub, &mcp.id, |stored| {
             let mut values = CredentialSet::new();
             for field in &mcp.fields {
                 let submitted = form.get(&field.id).map(String::as_str);

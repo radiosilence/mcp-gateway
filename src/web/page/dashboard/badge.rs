@@ -117,7 +117,7 @@ pub(in crate::web) async fn serve(
     let mcp = super::mcp(&s, &mcp_id)?;
     let stored = s
         .store
-        .get_credentials_with_meta(&session.sub, &mcp.id, mcp.primary_field())
+        .get_credentials_with_meta(&session.sub, &mcp.id)
         .await?;
     let (values, meta) = stored.unzip();
     let key = key(&session.sub, mcp, meta.as_ref());

@@ -111,16 +111,6 @@ pub struct Verify {
     pub rejected: Option<String>,
 }
 
-impl Mcp {
-    /// The field a legacy single-secret row decodes onto.
-    pub fn primary_field(&self) -> &str {
-        self.fields
-            .first()
-            .map(|f| f.id.as_str())
-            .unwrap_or("token")
-    }
-}
-
 #[derive(Clone)]
 pub struct Config {
     /// Address to bind the HTTP server to, e.g. `0.0.0.0:8080`.
@@ -370,7 +360,6 @@ mod tests {
         assert!(fields[0].required);
         // The legacy key_hint becomes the field's placeholder.
         assert_eq!(fields[0].hint.as_deref(), Some("fmu1-…"));
-        assert_eq!(mcps[0].primary_field(), "token");
     }
 
     #[test]
@@ -393,7 +382,6 @@ mod tests {
             Some("https://caldav.icloud.com")
         );
         assert!(!fields[2].required);
-        assert_eq!(mcps[0].primary_field(), "username");
     }
 
     #[test]

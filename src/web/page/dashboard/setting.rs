@@ -144,7 +144,7 @@ pub(in crate::web) async fn serve(
     let (field, query) = setting(mcp, &field_id)?;
     let Some((values, meta)) = s
         .store
-        .get_credentials_with_meta(&session.sub, &mcp.id, mcp.primary_field())
+        .get_credentials_with_meta(&session.sub, &mcp.id)
         .await?
     else {
         let failed = SettingState::Failed("Connect the account first".into());
@@ -190,7 +190,7 @@ pub(in crate::web) async fn save(
     }
     let saved = s
         .store
-        .update_credentials(&session.sub, &mcp.id, mcp.primary_field(), |stored| {
+        .update_credentials(&session.sub, &mcp.id, |stored| {
             let mut values = stored.cloned().ok_or("Connect the account first")?;
             match value.is_empty() {
                 true => values.remove(&field.id),

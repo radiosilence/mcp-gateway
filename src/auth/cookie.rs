@@ -5,8 +5,6 @@
 
 pub const SESSION_COOKIE: &str = "__Host-session";
 pub const OAUTH_COOKIE: &str = "__Host-oauth";
-/// Names used before the `__Host-` prefix, cleared wherever a session changes.
-pub const LEGACY_COOKIES: [&str; 2] = ["fmmcp_session", "fmmcp_oauth"];
 
 /// Build a hardened `Set-Cookie` value.
 pub fn set_cookie(name: &str, value: &str, max_age_secs: i64) -> String {

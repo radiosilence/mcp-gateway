@@ -328,10 +328,10 @@ the incoming request before injecting the real values — a client can't smuggle
 its own. Header names are validated at boot, so a malformed one fails fast
 rather than deep inside a request.
 
-Storage did not change shape: a credential set is JSON-encoded into the same
-single encrypted column. Rows written before this (a bare secret rather than a
-JSON object) decode onto the MCP's first field, so **existing Fastmail tokens
-keep working with no migration**.
+A credential set is JSON-encoded into one encrypted column, bound to its row. A
+row holding a bare secret, from before an MCP could have several fields, is
+rewritten at startup under the MCP's first field. A row that is not bound to its
+user and MCP is ignored, and its owner enters the credential again.
 
 ## Deploy
 

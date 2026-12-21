@@ -44,15 +44,6 @@ pub async fn current_session(state: &AppState, headers: &HeaderMap) -> AppResult
     }
 }
 
-/// `cookies`, plus clearing the pre-`__Host-` names.
-fn clearing(cookies: &[String]) -> Vec<String> {
-    cookies
-        .iter()
-        .cloned()
-        .chain(cookie::LEGACY_COOKIES.map(cookie::clear_cookie))
-        .collect()
-}
-
 fn redirect(location: &str, cookies: &[String]) -> Response {
     let mut resp = Response::builder()
         .status(StatusCode::FOUND)
@@ -92,7 +83,7 @@ pub async fn end_session(state: &AppState, headers: &HeaderMap) -> Vec<String> {
             "deleting a session at sign-out failed"
         );
     }
-    clearing(&[cookie::clear_cookie(SESSION_COOKIE)])
+    vec![cookie::clear_cookie(SESSION_COOKIE)]
 }
 
 #[derive(Deserialize)]
@@ -134,9 +125,9 @@ pub async fn callback(
 
     Ok(redirect(
         "/dashboard",
-        &clearing(&[
+        &[
             cookie::clear_cookie(OAUTH_COOKIE),
             cookie::set_cookie(SESSION_COOKIE, &session_id, SESSION_TTL),
-        ]),
+        ],
     ))
 }

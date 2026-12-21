@@ -156,7 +156,7 @@ async fn every_answer_escapes_what_others_control_exactly_once() {
     let session = s.store.create_session(&sub, HOSTILE, 600).await.unwrap();
     let mcp = s.config.mcp("hostile").unwrap().clone();
     s.store
-        .update_credentials(&sub, &mcp.id, mcp.primary_field(), |_| {
+        .update_credentials(&sub, &mcp.id, |_| {
             Ok::<_, ()>(CredentialSet::from(
                 ["username", "password", "calendar"].map(|f| (f.to_string(), HOSTILE.to_string())),
             ))

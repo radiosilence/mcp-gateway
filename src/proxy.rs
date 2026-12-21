@@ -54,11 +54,7 @@ pub async fn handle(
 
     let credentials = match mcp.no_auth {
         true => None,
-        false => match state
-            .store
-            .get_credentials(&sub, &id, mcp.primary_field())
-            .await
-        {
+        false => match state.store.get_credentials(&sub, &id).await {
             Ok(credentials) => credentials,
             Err(e) => {
                 tracing::error!(error = format!("{e:#}"), mcp = %id, "credential lookup failed");

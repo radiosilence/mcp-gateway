@@ -5,9 +5,7 @@
 //! Each blob is bound to the row it belongs to through the associated data, so
 //! one user's sealed credentials copied into another's row fail to open. The
 //! stored form is `v2.` followed by base64(`nonce || ciphertext`). A blob without
-//! the prefix predates the binding; it still opens, reported as legacy so the
-//! store can reseal it. Until that path is removed, a legacy blob planted in a
-//! row opens there too, so the binding protects fully only once it is gone.
+//! the prefix is not bound to a row, and is never opened.
 //!
 //! Rotating the key would mean re-encrypting every stored credential and is not
 //! supported.
@@ -27,16 +25,15 @@ pub struct Cipher {
     inner: XChaCha20Poly1305,
 }
 
+/// Whether a stored blob is in the form [`Cipher::seal`] writes.
+pub fn is_bound(sealed: &str) -> bool {
+    sealed.starts_with(V2)
+}
+
 /// What a blob is bound to: the credential row's key. The NUL cannot occur in
 /// either part, since Postgres `TEXT` refuses it.
 pub fn row_binding(sub: &str, mcp_id: &str) -> Vec<u8> {
     [sub.as_bytes(), b"\0", mcp_id.as_bytes()].concat()
-}
-
-pub struct Opened {
-    pub plain: String,
-    /// Sealed before row binding, and due to be resealed.
-    pub legacy: bool,
 }
 
 impl Cipher {
@@ -65,17 +62,11 @@ impl Cipher {
         Ok(format!("{V2}{}", B64.encode(blob)))
     }
 
-    pub fn open(&self, sealed: &str, binding: &[u8]) -> Result<Opened> {
-        match sealed.strip_prefix(V2) {
-            Some(sealed) => Ok(Opened {
-                plain: self.decrypt(sealed, binding)?,
-                legacy: false,
-            }),
-            None => Ok(Opened {
-                plain: self.decrypt(sealed, b"")?,
-                legacy: true,
-            }),
-        }
+    pub fn open(&self, sealed: &str, binding: &[u8]) -> Result<String> {
+        let sealed = sealed
+            .strip_prefix(V2)
+            .context("stored credential is not bound to its row")?;
+        self.decrypt(sealed, binding)
     }
 
     fn decrypt(&self, sealed: &str, aad: &[u8]) -> Result<String> {
@@ -99,9 +90,9 @@ impl Cipher {
         String::from_utf8(plaintext).map_err(|_| anyhow!("decrypted credential not valid UTF-8"))
     }
 
-    /// A blob sealed without a binding, as rows written before it were.
+    /// A blob sealed without a binding.
     #[cfg(test)]
-    pub fn seal_legacy(&self, plaintext: &str) -> String {
+    pub fn seal_unbound(&self, plaintext: &str) -> String {
         let nonce = Nonce::<XChaCha20Poly1305>::try_generate().unwrap();
         let mut blob = nonce.to_vec();
         blob.extend_from_slice(&self.inner.encrypt(&nonce, plaintext.as_bytes()).unwrap());
@@ -124,9 +115,7 @@ mod tests {
         let sealed = c.seal("fmu1-secret-token", &row).unwrap();
         assert!(!sealed.contains("fmu1"));
         assert!(sealed.starts_with(V2));
-        let opened = c.open(&sealed, &row).unwrap();
-        assert_eq!(opened.plain, "fmu1-secret-token");
-        assert!(!opened.legacy);
+        assert_eq!(c.open(&sealed, &row).unwrap(), "fmu1-secret-token");
     }
 
     #[test]
@@ -173,12 +162,12 @@ mod tests {
     }
 
     #[test]
-    fn legacy_blobs_still_open() {
+    fn an_unbound_blob_does_not_open() {
         let c = cipher();
-        let sealed = c.seal_legacy("old");
-        assert!(!sealed.starts_with(V2));
-        let opened = c.open(&sealed, b"anything").unwrap();
-        assert_eq!(opened.plain, "old");
-        assert!(opened.legacy);
+        let sealed = c.seal_unbound("old");
+        assert!(!is_bound(&sealed));
+        assert!(c.open(&sealed, b"anything").is_err());
+        // Nor with the prefix added: it was sealed to no row.
+        assert!(c.open(&format!("{V2}{sealed}"), b"anything").is_err());
     }
 }

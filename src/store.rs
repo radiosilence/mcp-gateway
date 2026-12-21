@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use base64::Engine;
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgPoolOptions;
@@ -14,7 +14,7 @@ use sqlx::{PgPool, Row};
 use time::OffsetDateTime;
 
 use crate::config::Mcp;
-use crate::crypto::{Cipher, row_binding};
+use crate::crypto::{Cipher, is_bound, row_binding};
 
 /// A resolved dashboard session.
 pub struct Session {
@@ -59,13 +59,12 @@ fn encode_secret(values: &CredentialSet) -> String {
     serde_json::to_string(values).unwrap_or_else(|_| "{}".to_string())
 }
 
-/// Parse a decrypted blob back into a credential set. Rows written before
-/// multi-field support hold a bare secret, which decodes onto `primary_field`.
-fn decode_secret(plain: &str, primary_field: &str) -> CredentialSet {
-    match serde_json::from_str::<CredentialSet>(plain) {
-        Ok(values) => values,
-        Err(_) => CredentialSet::from([(primary_field.to_string(), plain.to_string())]),
-    }
+/// Parse a decrypted blob back into a credential set.
+fn decode_secret(plain: &str) -> Result<CredentialSet> {
+    // Not the parser's error: it can quote the secret.
+    serde_json::from_str(plain)
+        .ok()
+        .context("stored credential is not a set of fields")
 }
 
 impl Store {
@@ -86,14 +85,9 @@ impl Store {
     }
 
     /// Fetch and decrypt a user's credential set for one MCP.
-    pub async fn get_credentials(
-        &self,
-        sub: &str,
-        mcp_id: &str,
-        primary_field: &str,
-    ) -> Result<Option<CredentialSet>> {
+    pub async fn get_credentials(&self, sub: &str, mcp_id: &str) -> Result<Option<CredentialSet>> {
         Ok(self
-            .get_credentials_with_meta(sub, mcp_id, primary_field)
+            .get_credentials_with_meta(sub, mcp_id)
             .await?
             .map(|(values, _)| values))
     }
@@ -103,7 +97,6 @@ impl Store {
         &self,
         sub: &str,
         mcp_id: &str,
-        primary_field: &str,
     ) -> Result<Option<(CredentialSet, TokenMeta)>> {
         let row = sqlx::query(
             "SELECT enc_secret, updated_at FROM credentials WHERE sub = $1 AND mcp_id = $2",
@@ -112,17 +105,15 @@ impl Store {
         .bind(mcp_id)
         .fetch_optional(&self.pool)
         .await?;
-        match row {
-            Some(row) => {
-                let sealed: String = row.get("enc_secret");
-                let plain = self.unseal(sub, mcp_id, &sealed).await?;
-                let meta = TokenMeta {
-                    updated_at: row.get("updated_at"),
-                };
-                Ok(Some((decode_secret(&plain, primary_field), meta)))
-            }
-            None => Ok(None),
-        }
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let meta = TokenMeta {
+            updated_at: row.get("updated_at"),
+        };
+        Ok(self
+            .unseal(sub, mcp_id, row.get("enc_secret"))?
+            .map(|values| (values, meta)))
     }
 
     /// Every credential set a user has stored, keyed by MCP id, for the MCPs
@@ -140,16 +131,16 @@ impl Store {
         let mut stored = HashMap::with_capacity(rows.len());
         for row in rows {
             let mcp_id: String = row.get("mcp_id");
-            let Some(mcp) = mcps.iter().find(|m| m.id == mcp_id) else {
+            if !mcps.iter().any(|m| m.id == mcp_id) {
+                continue;
+            }
+            let Some(values) = self.unseal(sub, &mcp_id, row.get("enc_secret"))? else {
                 continue;
             };
-            let plain = self
-                .unseal(sub, &mcp_id, &row.get::<String, _>("enc_secret"))
-                .await?;
             let meta = TokenMeta {
                 updated_at: row.get("updated_at"),
             };
-            stored.insert(mcp_id, (decode_secret(&plain, mcp.primary_field()), meta));
+            stored.insert(mcp_id, (values, meta));
         }
         Ok(stored)
     }
@@ -165,7 +156,6 @@ impl Store {
         &self,
         sub: &str,
         mcp_id: &str,
-        primary_field: &str,
         merge: impl FnOnce(Option<&CredentialSet>) -> std::result::Result<CredentialSet, E>,
     ) -> Result<std::result::Result<(Option<CredentialSet>, CredentialSet), E>> {
         let mut tx = self.pool.begin().await?;
@@ -176,13 +166,9 @@ impl Store {
         .bind(mcp_id)
         .fetch_optional(&mut *tx)
         .await?
-        .map(|row| {
-            let sealed: String = row.get("enc_secret");
-            self.cipher
-                .open(&sealed, &row_binding(sub, mcp_id))
-                .map(|opened| decode_secret(&opened.plain, primary_field))
-        })
-        .transpose()?;
+        .map(|row| self.unseal(sub, mcp_id, row.get("enc_secret")))
+        .transpose()?
+        .flatten();
 
         let values = match merge(stored.as_ref()) {
             Ok(values) => values,
@@ -217,71 +203,62 @@ impl Store {
         Ok(())
     }
 
-    /// Open a stored credential, resealing it bound to its row if it predates
-    /// binding. Older replicas keep writing unbound blobs during a rollout, so
-    /// this is not left to startup alone.
-    async fn unseal(&self, sub: &str, mcp_id: &str, sealed: &str) -> Result<String> {
-        let binding = row_binding(sub, mcp_id);
-        let opened = self.cipher.open(sealed, &binding)?;
-        if opened.legacy
-            && let Err(e) = self.reseal(sub, mcp_id, sealed, &opened.plain).await
-        {
-            tracing::warn!(error = format!("{e:#}"), mcp = %mcp_id, "resealing a credential failed");
+    /// Open a stored credential. One not bound to its row counts as not set,
+    /// so its owner can enter it again rather than meet an error.
+    fn unseal(&self, sub: &str, mcp_id: &str, sealed: &str) -> Result<Option<CredentialSet>> {
+        if !is_bound(sealed) {
+            tracing::warn!(mcp = %mcp_id, "ignoring a stored credential not bound to its row");
+            return Ok(None);
         }
-        Ok(opened.plain)
+        let plain = self.cipher.open(sealed, &row_binding(sub, mcp_id))?;
+        decode_secret(&plain).map(Some)
     }
 
-    /// Replace `old` with `plain` sealed to its row, only if the row still
-    /// holds `old`: a save that landed in between wins.
-    async fn reseal(&self, sub: &str, mcp_id: &str, old: &str, plain: &str) -> Result<bool> {
-        let sealed = self.cipher.seal(plain, &row_binding(sub, mcp_id))?;
-        let done = sqlx::query(
-            "UPDATE credentials SET enc_secret = $4 WHERE sub = $1 AND mcp_id = $2 AND enc_secret = $3",
-        )
-        .bind(sub)
-        .bind(mcp_id)
-        .bind(old)
-        .bind(sealed)
-        .execute(&self.pool)
-        .await?;
-        Ok(done.rows_affected() == 1)
-    }
-
-    /// Reseal every credential stored before row binding, at startup and
-    /// hourly. Neither a row that will not open nor a failed update stops the
-    /// gateway.
-    pub async fn reseal_legacy(&self) -> Result<()> {
-        let rows = sqlx::query(
-            "SELECT sub, mcp_id, enc_secret FROM credentials WHERE enc_secret NOT LIKE 'v2.%'",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        let (mut resealed, mut unreadable) = (0, 0);
+    /// Rewrite every credential stored as a bare secret, from before an MCP
+    /// could have several fields, as a set holding its first field. Run before
+    /// serving, since nothing else reads that form: a failed write is an error,
+    /// so the gateway does not start and turn the row's owner away. A row that
+    /// will not open is left as it is and logged.
+    pub async fn name_bare_secrets(&self, mcps: &[Mcp]) -> Result<()> {
+        let rows = sqlx::query("SELECT sub, mcp_id, enc_secret FROM credentials")
+            .fetch_all(&self.pool)
+            .await?;
+        let (mut named, mut unreadable) = (0, 0);
         for row in rows {
             let (sub, mcp_id, sealed): (String, String, String) =
                 (row.get("sub"), row.get("mcp_id"), row.get("enc_secret"));
-            let Ok(opened) = self.cipher.open(&sealed, &row_binding(&sub, &mcp_id)) else {
+            let Some(mcp) = mcps.iter().find(|m| m.id == mcp_id) else {
+                continue;
+            };
+            let binding = row_binding(&sub, &mcp_id);
+            let Ok(plain) = self.cipher.open(&sealed, &binding) else {
                 unreadable += 1;
                 continue;
             };
-            match self.reseal(&sub, &mcp_id, &sealed, &opened.plain).await {
-                Ok(true) => resealed += 1,
-                Ok(false) => {}
-                Err(e) => tracing::warn!(
-                    error = format!("{e:#}"),
-                    mcp = %mcp_id,
-                    "resealing a credential failed"
-                ),
+            if decode_secret(&plain).is_ok() {
+                continue;
             }
+            let field = mcp.fields.first().map_or("token", |f| f.id.as_str());
+            let values = CredentialSet::from([(field.to_string(), plain)]);
+            let resealed = self.cipher.seal(&encode_secret(&values), &binding)?;
+            // Only if the row still holds what was read: a save that landed in
+            // between wins.
+            let done = sqlx::query(
+                "UPDATE credentials SET enc_secret = $4 WHERE sub = $1 AND mcp_id = $2 AND enc_secret = $3",
+            )
+            .bind(&sub)
+            .bind(&mcp_id)
+            .bind(&sealed)
+            .bind(resealed)
+            .execute(&self.pool)
+            .await?;
+            named += done.rows_affected();
         }
-        if resealed > 0 {
-            tracing::info!(resealed, "bound legacy credentials to their rows");
+        if named > 0 {
+            tracing::info!(named, "stored bare credentials under their field");
         }
         if unreadable > 0 {
-            tracing::warn!(
-                unreadable,
-                "stored credentials that will not open with this key"
-            );
+            tracing::warn!(unreadable, "stored credentials that will not open");
         }
         Ok(())
     }
@@ -382,25 +359,92 @@ mod tests {
             ("username".to_string(), "me@icloud.com".to_string()),
             ("password".to_string(), "abcd-efgh".to_string()),
         ]);
-        assert_eq!(decode_secret(&encode_secret(&values), "username"), values);
+        assert_eq!(decode_secret(&encode_secret(&values)).unwrap(), values);
     }
 
     #[test]
-    fn legacy_bare_secrets_decode_onto_the_primary_field() {
-        let decoded = decode_secret("fmu1-abc123", "token");
+    fn only_a_set_of_fields_decodes() {
+        for raw in [
+            "fmu1-abc123",
+            "12345",
+            "[\"a\"]",
+            "\"quoted\"",
+            "{\"a\": 1}",
+        ] {
+            let error = format!("{:#}", decode_secret(raw).unwrap_err());
+            assert!(!error.contains(raw), "the error quotes the secret");
+        }
+    }
+
+    /// Against the Postgres in `TEST_DATABASE_URL`; skipped locally without one.
+    #[tokio::test]
+    async fn rows_in_older_forms_are_named_or_can_be_entered_again() {
+        let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+            assert!(std::env::var_os("CI").is_none(), "set TEST_DATABASE_URL");
+            eprintln!("skipped: set TEST_DATABASE_URL to a Postgres");
+            return;
+        };
+        let cipher = Cipher::new(&[7u8; 32]).unwrap();
+        let store = Store::connect(&url, cipher.clone()).await.unwrap();
+        store.migrate().await.unwrap();
+        // Ids of its own, so tests sharing the database do not meet.
+        let sub = format!("forms-{}", std::process::id());
+        let mcps: Vec<Mcp> = serde_json::from_value(serde_json::json!([
+            {"id": "forms-bare", "name": "A", "backend": "http://x/mcp",
+             "fields": [{"id": "key", "label": "Key", "header": "X-Key"}]},
+            {"id": "forms-unbound", "name": "B", "backend": "http://x/mcp",
+             "fields": [{"id": "key", "label": "Key", "header": "X-Key"}]},
+        ]))
+        .unwrap();
+        let bare = cipher
+            .seal("fmu1-abc123", &row_binding(&sub, "forms-bare"))
+            .unwrap();
+        for (id, sealed) in [
+            ("forms-bare", bare),
+            (
+                "forms-unbound",
+                cipher.seal_unbound("{\"key\":\"planted\"}"),
+            ),
+        ] {
+            sqlx::query("INSERT INTO credentials (sub, mcp_id, enc_secret) VALUES ($1, $2, $3)")
+                .bind(&sub)
+                .bind(id)
+                .bind(sealed)
+                .execute(&store.pool)
+                .await
+                .unwrap();
+        }
+
+        // Twice, as two replicas starting would.
+        store.name_bare_secrets(&mcps).await.unwrap();
+        store.name_bare_secrets(&mcps).await.unwrap();
+
+        let set = |value: &str| CredentialSet::from([("key".to_string(), value.to_string())]);
         assert_eq!(
-            decoded.get("token").map(String::as_str),
-            Some("fmu1-abc123")
+            store.get_credentials(&sub, "forms-bare").await.unwrap(),
+            Some(set("fmu1-abc123"))
         );
-        assert_eq!(decoded.len(), 1);
-    }
+        assert_eq!(
+            store.get_credentials(&sub, "forms-unbound").await.unwrap(),
+            None
+        );
+        let all = store.credentials_for(&sub, &mcps).await.unwrap();
+        assert_eq!(all.keys().collect::<Vec<_>>(), ["forms-bare"]);
 
-    #[test]
-    fn legacy_secrets_that_look_like_json_scalars_still_decode_as_secrets() {
-        // Only a JSON *object of strings* is treated as a credential set.
-        for raw in ["12345", "[\"a\"]", "\"quoted\"", "{\"a\": 1}"] {
-            let decoded = decode_secret(raw, "token");
-            assert_eq!(decoded.get("token").map(String::as_str), Some(raw));
+        store
+            .update_credentials(&sub, "forms-unbound", |stored| {
+                assert!(stored.is_none());
+                Ok::<_, ()>(set("entered again"))
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store.get_credentials(&sub, "forms-unbound").await.unwrap(),
+            Some(set("entered again"))
+        );
+        for mcp in &mcps {
+            store.delete_credential(&sub, &mcp.id).await.unwrap();
         }
     }
 
@@ -419,6 +463,10 @@ mod tests {
 
     #[test]
     fn empty_sets_round_trip_to_empty() {
-        assert!(decode_secret(&encode_secret(&CredentialSet::new()), "token").is_empty());
+        assert!(
+            decode_secret(&encode_secret(&CredentialSet::new()))
+                .unwrap()
+                .is_empty()
+        );
     }
 }

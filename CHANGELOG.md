@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.20.9
+
+### Security
+
+- **Only credentials bound to their row are opened.** The gateway no longer opens the format from before binding, which a person with write access to the database could plant in their own row. Such a row is ignored and its owner enters the credential again. Bare secrets from before an MCP could have several fields are converted at startup.
+
 ## 0.20.8
 
 ### Changed

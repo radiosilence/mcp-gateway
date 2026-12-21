@@ -216,8 +216,9 @@ impl Store {
 
     /// Rewrite every credential stored as a bare secret, from before an MCP
     /// could have several fields, as a set holding its first field. Run before
-    /// serving, since nothing else reads that form. A row that fails is left as
-    /// it is and logged.
+    /// serving, since nothing else reads that form: a failed write is an error,
+    /// so the gateway does not start and turn the row's owner away. A row that
+    /// will not open is left as it is and logged.
     pub async fn name_bare_secrets(&self, mcps: &[Mcp]) -> Result<()> {
         let rows = sqlx::query("SELECT sub, mcp_id, enc_secret FROM credentials")
             .fetch_all(&self.pool)
@@ -250,15 +251,8 @@ impl Store {
             .bind(&sealed)
             .bind(resealed)
             .execute(&self.pool)
-            .await;
-            match done {
-                Ok(done) => named += done.rows_affected(),
-                Err(e) => tracing::warn!(
-                    error = format!("{e:#}"),
-                    mcp = %mcp_id,
-                    "naming a bare credential failed"
-                ),
-            }
+            .await?;
+            named += done.rows_affected();
         }
         if named > 0 {
             tracing::info!(named, "stored bare credentials under their field");

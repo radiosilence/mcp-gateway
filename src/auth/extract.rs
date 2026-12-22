@@ -10,8 +10,9 @@ use crate::state::AppState;
 use crate::store::Session;
 
 /// For pages a browser navigates to: not signed in redirects to the login.
-/// The page loaded in place answers 401 instead, since Datastar's fetch would
-/// follow a redirect into the issuer; the page's script sends it to the login.
+/// The page followed in place answers 401 instead, since the fetch would follow
+/// a redirect towards the issuer. The browser then loads the address itself, and
+/// is redirected.
 pub struct PageSession(pub Session);
 
 impl FromRequestParts<AppState> for PageSession {

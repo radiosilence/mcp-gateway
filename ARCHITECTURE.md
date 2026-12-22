@@ -34,22 +34,24 @@ gateway serves itself.
 Server-rendered HTML, patched by [Datastar](https://data-star.dev). Markup
 comes from askama templates and the components of
 [koan-kit-web](https://github.com/radiosilence/koan/tree/main/koan-kit-web);
-the glue between them is
+pages and addresses are
+[askamastar](https://github.com/radiosilence/askamastar)'s, and the glue for
+the regions an action sends is
 [askama_datastar](https://github.com/radiosilence/askama-datastar).
 
 ```
 src/web.rs                         the route table, and the helpers every answer uses
-src/web/assets.rs                  the stylesheet, the script, Datastar and the typeface
+src/web/assets.rs                  the stylesheet and the typeface
 src/web/asked.rs                   questions asked of backends, owned by the server
-src/web/page.rs                    the Page shape, the layout, and serve
+src/web/page.rs                    the pages
 src/web/page/sign_in.rs            `/`
 src/web/page/dashboard.rs          `/dashboard`, and signing out
 src/web/page/dashboard/panel.rs    one MCP's panel; saving and disconnecting
 src/web/page/dashboard/badge.rs    its connection badge, which loads its answer
 src/web/page/dashboard/setting.rs  a setting, which loads its choices; saving it
 src/web/escaping.rs                the escaping guard
-templates/layout.html, layout/     the document, its title and main
-templates/<page>/page.html         each page's body
+templates/layout.html              the document every page extends
+templates/<page>/page.html         each page
 templates/dashboard/<region>.html  the regions the dashboard sends again
 styles/app.css                     the stylesheet's source, compiled to assets/app.css
 ```
@@ -62,25 +64,33 @@ page's.
 
 `web::routes` declares every route the browser uses in one place:
 
-- **Pages**: `GET /` and `GET /dashboard`, each `page::serve::<Page>`.
+- **Pages**: `GET /` and `GET /dashboard`, each an `askamastar::Page`, sent
+  with `Cache-Control: no-store` so that nobody can go back to one after its
+  owner has signed out.
 - **Actions and regions**: what a page posts to or loads in place, each a
-  handler in the module of the region it answers for, its path a constant
-  beside it (`panel::CREDENTIALS`, `badge::STATUS`, `setting::SETTING`). They
-  sit behind `require_datastar_on_post`, so a POST Datastar did not send is
-  refused, and take the session through `FragmentSession`, which answers 401
-  rather than redirecting.
+  handler in the module of the region it answers for, its address a struct
+  beside it (`panel::Save`, `badge::Checked`, `setting::Choose`), which is also
+  what a template writes the address with. askamastar refuses a POST another
+  site's page sent. All but signing out take the session through
+  `FragmentSession`, which refuses a request Datastar did not send and answers
+  401 rather than redirecting.
 - **Sign-in**: `/login` and `/auth/callback`, rate limited per client address.
 - **Assets**: the stylesheet under a fingerprinted address, Datastar
-  from askama_datastar and the typeface from the kit.
+  from askamastar and the typeface from the kit.
 
 ### Pages
 
-Every page implements `page::Page`: its title, what it reads from the request
-(any axum extractor, such as `PageSession`), and its body, or the address it
-should go to instead. `page::serve` draws a page whole for a browser, and in
-place for Datastar: the body morphed into `main`, the title, and the address
-as `$url`, which the layout's `kit::Navigation` keeps the address bar on. Signing out answers `askama_datastar::go("/")` with the
-cookies cleared.
+Every page implements `askamastar::Page`: its address, what it reads from the
+request (any axum extractor, such as `PageSession`), and the view it loads, or
+the address to go to instead. Its template extends `layout.html`, and one
+drawing of it answers a browser and a link followed in place. Signing out is a
+form, answered with a redirect that clears the cookie, after which the browser
+loads the next page whole and nothing typed on this one is left. The link to
+the sign-in is `rel="external"`, since `/login` leads to the issuer and writes
+a row each time it is asked for.
+
+The question and the flash are the browser's (`askamastar::keep`), so a page
+followed in place leaves them alone.
 
 ### No live stream
 
@@ -138,8 +148,7 @@ nothing calls `Html::trusted`, and no template uses `|safe`
 component with a slot (`{% filter kit::wrap(…) %}`).
 
 Datastar expressions are constants. A URL a region loads from goes in a
-`data-url` attribute, escaped, and the expression reads `el.dataset.url`. The
-one signal is `url`, the address shown.
+`data-url` attribute, escaped, and the expression reads `el.dataset.url`.
 
 ### Patch targets
 
@@ -149,7 +158,7 @@ that both the page and the region use:
 
 | Where | Ids |
 |---|---|
-| Layout | `title`, `main`, and the kit's `flash` |
+| Layout | `main`, `kept`, and the kit's `flash` |
 | Dashboard | each MCP's panel `panel-<id>` (`Panel::id_of`), its badge `badge-<id>` (`Badge::id_of`), each setting `setting-<id>.<field>` (`Setting::id_of`) |
 
 Each kind of region has its own prefix, and `.`, which no MCP or field id may

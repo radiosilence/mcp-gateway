@@ -6,67 +6,80 @@
 //! region the page loads once it is up, so a slow backend cannot hold the
 //! page.
 
-use askama::Template;
 use askama_datastar::Html;
+use askamastar::{Address as _, Page, get, post, view};
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, header};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use koan_kit_web as kit;
 
-use super::{Body, Page};
+use super::sign_in::SignIn;
 use crate::auth::extract::PageSession;
 use crate::config::Mcp;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use crate::store::TokenMeta;
-use crate::web::Draw;
+use crate::web::{Draw, assets};
 
 pub(in crate::web) mod badge;
 pub(in crate::web) mod panel;
 pub(in crate::web) mod setting;
 
-pub(in crate::web) struct Dashboard;
+#[get("/dashboard")]
+pub(in crate::web) struct Dashboard {}
 
-#[derive(Template)]
-#[template(path = "dashboard/page.html")]
-struct DashboardPage {
+#[view("dashboard/page.html")]
+pub(in crate::web) struct DashboardView {
     login: String,
     panels: Vec<Html>,
 }
 
-impl DashboardPage {
+impl DashboardView {
     fn version(&self) -> &'static str {
         crate::VERSION
     }
 }
 
 impl Page for Dashboard {
-    const TITLE: &'static str = "Dashboard · MCP Gateway";
-    type Args = PageSession;
+    type Cx = (State<AppState>, PageSession);
+    type View = DashboardView;
 
-    async fn body(s: &AppState, PageSession(session): PageSession) -> AppResult<Body> {
+    async fn load(
+        &self,
+        (State(s), PageSession(session)): &Self::Cx,
+    ) -> axum::response::Result<DashboardView> {
         let mut stored = s
             .store
             .credentials_for(&session.sub, &s.config.mcps)
-            .await?;
+            .await
+            .map_err(AppError::from)?;
         let panels = s
             .config
             .mcps
             .iter()
             .map(|m| panel::Panel::of(s, &session.sub, m, stored.remove(&m.id)).draw())
             .collect();
-        Ok(Body::of(&DashboardPage {
-            login: session.login,
+        Ok(DashboardView {
+            login: session.login.clone(),
             panels,
-        }))
+        })
     }
 }
 
+#[post("/logout")]
+pub(in crate::web) struct SignOut {}
+
 /// End this gateway's session and go to the sign-in page. The issuer's own
 /// session serves other relying parties, so it stays.
-pub(in crate::web) async fn sign_out(State(s): State<AppState>, headers: HeaderMap) -> Response {
+/// Its answer clears the cookie, so the browser loads the next page whole and
+/// nothing typed on this one is left.
+pub(in crate::web) async fn sign_out(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    SignOut {}: SignOut,
+) -> Response {
     let cookies = crate::auth::routes::end_session(&s, &headers).await;
-    let mut response = askama_datastar::events([askama_datastar::go("/").into()]);
+    let mut response = SignIn::at().redirect().into_response();
     for cookie in cookies {
         if let Ok(value) = HeaderValue::from_str(&cookie) {
             response.headers_mut().append(header::SET_COOKIE, value);
@@ -91,12 +104,11 @@ mod tests {
 
     #[test]
     fn an_empty_registry_says_so() {
-        let html = DashboardPage {
+        let html = DashboardView {
             login: "somebody".into(),
             panels: Vec::new(),
         }
-        .render()
-        .unwrap();
+        .to_string();
         assert!(html.contains("No MCPs configured"), "{html}");
     }
 

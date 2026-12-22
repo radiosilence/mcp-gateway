@@ -2,19 +2,22 @@
 //! by Datastar.
 //!
 //! Each page is a module under [`page`] drawn by its own template directory
-//! around the shared layout. A page names a few regions by id, and Datastar
-//! morphs a region whole when the server sends it again: an action's answer,
-//! or a region that loads itself once the page is up. Markup comes from
-//! templates and the kit's components alone, so every value in it is escaped
-//! exactly once, where a template writes it. ARCHITECTURE.md describes the
-//! layout.
+//! inside the shared layout, and served by askamastar at its typed address. A
+//! page names a few regions by id, and Datastar morphs a region whole when the
+//! server sends it again: an action's answer, or a region that loads itself
+//! once the page is up. Markup comes from templates and the kit's components
+//! alone, so every value in it is escaped exactly once, where a template
+//! writes it. ARCHITECTURE.md describes the layout.
 
 use askama::Template;
 use askama_datastar::Html;
+use askamastar::RouterExt as _;
 use axum::Router;
+use axum::http::{HeaderValue, header};
+use axum::middleware::map_response;
 use axum::response::Response;
 use axum::response::sse::Event;
-use axum::routing::{get, post};
+use axum::routing::get;
 use koan_kit_web as kit;
 use tower_governor::GovernorLayer;
 use tower_governor::governor::GovernorConfigBuilder;
@@ -33,22 +36,23 @@ pub use asked::Questions;
 
 /// Every route the browser uses, in one place: the pages, the actions they
 /// post to and the regions they load, the sign-in round trip, and the assets.
+/// A page's or an action's path is on its struct, beside its handler, and
+/// askamastar refuses a POST that another site's page sent.
 pub fn routes() -> Router<AppState> {
     use page::dashboard::{self, Dashboard, badge, panel, setting};
     use page::sign_in::SignIn;
 
     let pages = Router::new()
-        .route("/", get(page::serve::<SignIn>))
-        .route("/dashboard", get(page::serve::<Dashboard>));
+        .page::<SignIn>()
+        .page::<Dashboard>()
+        .layer(map_response(unstored));
     let actions = Router::new()
-        .route("/logout", post(dashboard::sign_out))
-        .route(panel::CREDENTIALS, post(panel::save))
-        .route(panel::DISCONNECT, post(panel::disconnect))
-        .route(badge::STATUS, get(badge::serve))
-        .route(setting::SETTING, get(setting::serve).post(setting::save))
-        .layer(axum::middleware::from_fn(
-            askama_datastar::require_datastar_on_post,
-        ));
+        .handle(dashboard::sign_out)
+        .handle(panel::save)
+        .handle(panel::disconnect)
+        .handle(badge::serve)
+        .handle(setting::serve)
+        .handle(setting::save);
 
     // Only the sign-in round trip is rate limited, keyed on the client IP from
     // the ingress's forwarding headers: `/login` writes a row per request.
@@ -77,9 +81,18 @@ pub fn routes() -> Router<AppState> {
         .merge(pages)
         .merge(actions)
         .merge(assets::routes())
+        .datastar()
         .layer(CompressionLayer::new())
         .merge(assets::font())
         .merge(sign_in)
+}
+
+/// Who is signed in, and what they have stored, is not for whoever goes back to
+/// the page after they have signed out.
+async fn unstored(mut page: Response) -> Response {
+    page.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    page
 }
 
 /// A view rendered as markup, which another template embeds as it is:

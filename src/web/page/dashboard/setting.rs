@@ -4,10 +4,10 @@
 //! panel draws it loading, and it loads its choices once the page is up.
 
 use askama::Template;
-use axum::extract::{Form, Path, State};
+use askamastar::{get, post};
+use axum::extract::State;
 use axum::response::Response;
 use koan_kit_web as kit;
-use serde::Deserialize;
 
 use super::stamp;
 use crate::auth::extract::FragmentSession;
@@ -19,8 +19,20 @@ use crate::state::AppState;
 use crate::store::{CredentialSet, TokenMeta};
 use crate::web::{Draw, flash, one};
 
-/// Where a setting loads its choices from, and where a change is saved.
-pub(in crate::web) const SETTING: &str = "/dashboard/{mcp}/settings/{field}";
+/// Where a setting loads its choices from.
+#[get("/dashboard/{mcp}/settings/{field}")]
+pub(in crate::web) struct Choices {
+    mcp: String,
+    field: String,
+}
+
+/// Where a change to one is saved.
+#[post("/dashboard/{mcp}/settings/{field}")]
+pub(in crate::web) struct Choose {
+    mcp: String,
+    field: String,
+    value: String,
+}
 
 #[derive(Template)]
 #[template(path = "dashboard/setting.html")]
@@ -81,9 +93,11 @@ impl Setting {
     }
 
     fn url(&self) -> String {
-        SETTING
-            .replace("{mcp}", &self.mcp)
-            .replace("{field}", &self.field)
+        Choices::at(self.mcp.as_str(), self.field.as_str()).to_string()
+    }
+
+    fn save_url(&self) -> String {
+        Choose::at(self.mcp.as_str(), self.field.as_str()).to_string()
     }
 }
 
@@ -138,10 +152,10 @@ fn setting<'a>(mcp: &'a Mcp, field_id: &str) -> AppResult<(&'a CredentialField, 
 pub(in crate::web) async fn serve(
     State(s): State<AppState>,
     FragmentSession(session): FragmentSession,
-    Path((mcp_id, field_id)): Path<(String, String)>,
+    Choices { mcp, field }: Choices,
 ) -> AppResult<Response> {
-    let mcp = super::mcp(&s, &mcp_id)?;
-    let (field, query) = setting(mcp, &field_id)?;
+    let mcp = super::mcp(&s, &mcp)?;
+    let (field, query) = setting(mcp, &field)?;
     let Some((values, meta)) = s
         .store
         .get_credentials_with_meta(&session.sub, &mcp.id)
@@ -168,22 +182,16 @@ pub(in crate::web) async fn serve(
     Ok(one(Setting::new(mcp, field, Some(state)).draw()))
 }
 
-#[derive(Deserialize)]
-pub(in crate::web) struct Change {
-    value: String,
-}
-
 /// Save one setting, then tell the backend. The select already shows the
 /// choice, so the answer is a flash saying how it went.
 pub(in crate::web) async fn save(
     State(s): State<AppState>,
     FragmentSession(session): FragmentSession,
-    Path((mcp_id, field_id)): Path<(String, String)>,
-    Form(change): Form<Change>,
+    Choose { mcp, field, value }: Choose,
 ) -> AppResult<Response> {
-    let mcp = super::mcp(&s, &mcp_id)?;
-    let (field, _) = setting(mcp, &field_id)?;
-    let value = change.value.trim();
+    let mcp = super::mcp(&s, &mcp)?;
+    let (field, _) = setting(mcp, &field)?;
+    let value = value.trim();
     if value.chars().any(char::is_control) {
         let complaint = format!("{} contains characters that can't be sent", field.label);
         return Ok(askama_datastar::events([flash(Err(&complaint))]));
@@ -213,10 +221,6 @@ pub(in crate::web) async fn save(
 
 #[cfg(test)]
 mod tests {
-    use axum::body::Body;
-    use axum::extract::FromRequest;
-    use axum::http::{Request, header};
-
     use super::*;
 
     fn choice(value: &str, label: &str) -> Choice {
@@ -308,18 +312,5 @@ mod tests {
         let loading = setting(SettingState::Loading);
         assert!(loading.contains(r#"data-url="/dashboard/caldav/settings/calendar""#));
         assert!(!setting(SettingState::Failed("no".into())).contains("data-init"));
-    }
-
-    #[tokio::test]
-    async fn a_change_deserializes_from_a_urlencoded_body() {
-        for (body, expected) in [("value=home", "home"), ("value=", "")] {
-            let request = Request::builder()
-                .method("POST")
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(body))
-                .unwrap();
-            let Form(change) = Form::<Change>::from_request(request, &()).await.unwrap();
-            assert_eq!(change.value, expected);
-        }
     }
 }

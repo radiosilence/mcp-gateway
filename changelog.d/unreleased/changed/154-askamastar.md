@@ -1,0 +1,1 @@
+- **The pages are served by askamastar.** Addresses are typed, so a form or a region cannot name a route that does not exist. Signing out loads the next page whole, leaving nothing that was typed, and the pages are no longer stored by the browser, so going back after signing out does not show them.

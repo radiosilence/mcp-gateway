@@ -6,7 +6,8 @@ use std::collections::HashMap;
 
 use askama::Template;
 use askama_datastar::{ElementPatchMode, Html};
-use axum::extract::{Form, Path, State};
+use askamastar::post;
+use axum::extract::{Form, State};
 use axum::response::Response;
 use axum::response::sse::Event;
 use koan_kit_web as kit;
@@ -21,10 +22,17 @@ use crate::state::AppState;
 use crate::store::{CredentialSet, TokenMeta};
 use crate::web::{Draw, flash};
 
-/// Where the credential form saves.
-pub(in crate::web) const CREDENTIALS: &str = "/dashboard/{mcp}/credentials";
-/// Where Disconnect posts.
-pub(in crate::web) const DISCONNECT: &str = "/dashboard/{mcp}/disconnect";
+/// Where the credential form saves. What it holds is the registry's to say, so
+/// the fields are read beside it.
+#[post("/dashboard/{mcp}/credentials")]
+pub(in crate::web) struct Save {
+    mcp: String,
+}
+
+#[post("/dashboard/{mcp}/disconnect")]
+pub(in crate::web) struct Disconnect {
+    mcp: String,
+}
 
 #[derive(Template)]
 #[template(path = "dashboard/panel.html")]
@@ -207,7 +215,7 @@ impl Panel {
         let form = || {
             Credentials {
                 mcp: mcp.id.clone(),
-                url: CREDENTIALS.replace("{mcp}", &mcp.id),
+                url: Save::at(mcp.id.as_str()).to_string(),
                 inputs: mcp
                     .fields
                     .iter()
@@ -248,7 +256,7 @@ impl Panel {
     }
 
     fn disconnect_url(&self) -> String {
-        DISCONNECT.replace("{mcp}", &self.mcp)
+        Disconnect::at(self.mcp.as_str()).to_string()
     }
 
     fn disconnect_question(&self) -> String {
@@ -278,12 +286,12 @@ pub(in crate::web) type CredentialForm = HashMap<String, String>;
 /// Save the credential form, then tell the backend of any setting it
 /// changed. A complaint leaves the form as the person typed it.
 pub(in crate::web) async fn save(
+    Save { mcp }: Save,
     State(s): State<AppState>,
     FragmentSession(session): FragmentSession,
-    Path(mcp_id): Path<String>,
     Form(form): Form<CredentialForm>,
 ) -> AppResult<Response> {
-    let mcp = super::mcp(&s, &mcp_id)?;
+    let mcp = super::mcp(&s, &mcp)?;
     let saved = s
         .store
         .update_credentials(&session.sub, &mcp.id, |stored| {
@@ -317,9 +325,9 @@ pub(in crate::web) async fn save(
 pub(in crate::web) async fn disconnect(
     State(s): State<AppState>,
     FragmentSession(session): FragmentSession,
-    Path(mcp_id): Path<String>,
+    Disconnect { mcp }: Disconnect,
 ) -> AppResult<Response> {
-    let mcp = super::mcp(&s, &mcp_id)?;
+    let mcp = super::mcp(&s, &mcp)?;
     s.store.delete_credential(&session.sub, &mcp.id).await?;
     Ok(askama_datastar::events([
         redrawn(&s, &session.sub, mcp).await?,

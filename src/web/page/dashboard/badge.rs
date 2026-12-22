@@ -3,7 +3,8 @@
 //! up, so a slow backend cannot hold the page.
 
 use askama::Template;
-use axum::extract::{Path, State};
+use askamastar::get;
+use axum::extract::State;
 use axum::response::Response;
 use koan_kit_web as kit;
 
@@ -17,7 +18,10 @@ use crate::store::TokenMeta;
 use crate::web::{Draw, one};
 
 /// Where a badge loads its answer from.
-pub(in crate::web) const STATUS: &str = "/dashboard/{mcp}/status";
+#[get("/dashboard/{mcp}/status")]
+pub(in crate::web) struct Checked {
+    mcp: String,
+}
 
 #[derive(Template)]
 #[template(path = "dashboard/badge.html")]
@@ -73,7 +77,7 @@ impl Badge {
     }
 
     fn url(&self) -> String {
-        STATUS.replace("{mcp}", &self.mcp)
+        Checked::at(self.mcp.as_str()).to_string()
     }
 
     /// The badge as the panel's card and its own answer both draw it. Checking,
@@ -112,9 +116,9 @@ fn key(sub: &str, mcp: &Mcp, stored: Option<&TokenMeta>) -> String {
 pub(in crate::web) async fn serve(
     State(s): State<AppState>,
     FragmentSession(session): FragmentSession,
-    Path(mcp_id): Path<String>,
+    Checked { mcp }: Checked,
 ) -> AppResult<Response> {
-    let mcp = super::mcp(&s, &mcp_id)?;
+    let mcp = super::mcp(&s, &mcp)?;
     let stored = s
         .store
         .get_credentials_with_meta(&session.sub, &mcp.id)

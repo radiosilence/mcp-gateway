@@ -1,18 +1,17 @@
 //! The page's stylesheet, embedded in the binary and served under
 //! fingerprinted addresses, so a browser keeps each for good and a page from a
-//! new build fetches the new copy at once. Datastar is askama_datastar's copy
-//! and the typeface the kit's, each served from its crate.
+//! new build fetches the new copy at once. Datastar is askama_datastar's copy,
+//! which askamastar serves, and the typeface the kit's.
 //!
 //! Embedded rather than loaded from a CDN: credentials are typed into these
 //! pages, so no third-party script gets DOM access to them.
 
-use askama_datastar::{Asset, script};
+use askama_datastar::Asset;
 use axum::Router;
 use axum::routing::get;
 use koan_kit_web as kit;
 
 const CSS_PATH: &str = "/assets/app.css";
-const DATASTAR_PATH: &str = "/assets/datastar.js";
 
 /// The stylesheet `mise run web:css` compiles from `styles/` and the kit.
 const CSS_SOURCE: &str = include_str!("../../assets/app.css");
@@ -24,11 +23,9 @@ pub fn css_url() -> String {
     CSS.url(CSS_PATH)
 }
 
-/// The routes serving the stylesheet and the scripts.
+/// The route serving the stylesheet.
 pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
-    Router::new()
-        .route(CSS_PATH, get(CSS.serve()))
-        .route(DATASTAR_PATH, get(script::serve))
+    Router::new().route(CSS_PATH, get(CSS.serve()))
 }
 
 /// The typeface's route, beside the stylesheet that asks for it. WOFF2 is
@@ -40,6 +37,8 @@ pub fn font<S: Clone + Send + Sync + 'static>() -> Router<S> {
 
 #[cfg(test)]
 mod tests {
+    use askama_datastar::script;
+
     use super::*;
 
     /// Plugin names a script registers, whichever quote the minifier chose.

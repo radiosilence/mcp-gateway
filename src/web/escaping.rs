@@ -309,5 +309,6 @@ async fn signing_out_ends_the_session_and_no_page_is_stored() {
     assert!(cookie.starts_with(SESSION_COOKIE), "{cookie}");
 
     let page = ask("GET", "/dashboard", "same-origin").await;
-    assert_eq!(page.headers()[header::LOCATION], "/login");
+    // The login would sign them in again without asking.
+    assert_eq!(page.headers()[header::LOCATION], "/");
 }

@@ -83,9 +83,12 @@ page's.
 Every page implements `askamastar::Page`: its address, what it reads from the
 request (any axum extractor, such as `PageSession`), and the view it loads, or
 the address to go to instead. Its template extends `layout.html`, and one
-drawing of it answers a browser and a link followed in place. Signing out is a
-form, answered with a redirect that clears the cookie, after which the browser
-loads the next page whole and nothing typed on this one is left. The link to
+drawing of it answers a browser and a link followed in place. Signing out
+answers with a redirect that clears the cookie, after which the browser loads
+the next page whole and nothing typed on this one is left. The issuer's session
+outlives this one, so `/login` signs the same person in without asking: a page
+asked for without a session leads to `/` instead, where signing in takes a
+press. The link to
 the sign-in is `rel="external"`, since `/login` leads to the issuer and writes
 a row each time it is asked for.
 

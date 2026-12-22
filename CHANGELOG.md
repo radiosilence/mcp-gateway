@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.21.0
+
+### Changed
+
+- **The pages are served by askamastar.** Addresses are typed, so a form or a region cannot name a route that does not exist. Signing out loads the next page whole, leaving nothing that was typed, and the pages are no longer stored by the browser. Opening the dashboard without a session leads to the front page and no longer straight to the login, which would sign the last person in again without asking.
+
+### Internal
+
+- **Dependencies are updated.** Every crate moves to its newest compatible release that is at least three days old. `cargo audit` now runs on every push to `main`, and a release waits for it.
+
 ## 0.20.9
 
 ### Security

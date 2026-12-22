@@ -50,11 +50,12 @@ reqwest = { version = "0.13", default-features = false, features = [
   "stream",
 ] }
 
-# The dashboard: askama templates, Datastar's glue, and the kōan web kit's
-# components, whose askama_datastar is this one.
+# The dashboard: askama templates, pages and typed routes, Datastar's glue, and
+# the kōan web kit's components, whose askama_datastar is this one.
 askama = "0.16"
 askama_datastar = "0.3.2"
-koan-kit-web = "0.24.0"
+askamastar = "0.2"
+koan-kit-web = "0.24.2"
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

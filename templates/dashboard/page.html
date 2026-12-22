@@ -1,19 +1,21 @@
-{%
-    filter kit::wrap(
-        kit::TopBar::new("MCP Gateway", "/dashboard")
-            .in_place()
-            .release(kit::Release::new(
-                "mcp-gateway",
-                self.version(),
-                "https://github.com/radiosilence/mcp-gateway",
-            )),
-    )
-%}
+{% extends "layout.html" %}
+{% block title %}Dashboard · MCP Gateway{% endblock %}
+{% block main %}
+  {%
+      filter kit::wrap(
+          kit::TopBar::new("MCP Gateway", "/dashboard")
+              .release(kit::Release::new(
+                  "mcp-gateway",
+                  self.version(),
+                  "https://github.com/radiosilence/mcp-gateway",
+              )),
+      )
+  %}
   <span class="min-w-0 truncate text-muted"><span class="max-sm:sr-only">signed in as </span><span class="text-ink">{{ login }}</span></span>
-  {{ kit::Button::quiet("Sign out").post("/logout") }}
+  {{ kit::Button::quiet("Sign out").post(SignOut::at().to_string()).class("shrink-0") }}
 {% endfilter %}
-<h1 class="sr-only">MCP Gateway</h1>
-<div class="mx-auto max-w-2xl px-4 py-6">
+  <h1 class="sr-only">MCP Gateway</h1>
+  <div class="mx-auto max-w-2xl px-4 py-6">
   {%- if panels.is_empty() %}
     {{
         kit::Empty::new("No MCPs configured")
@@ -25,3 +27,4 @@
     {{ p }}
   {%- endfor %}
 </div>
+{% endblock %}

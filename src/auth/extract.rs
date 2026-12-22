@@ -9,9 +9,13 @@ use crate::error::AppError;
 use crate::state::AppState;
 use crate::store::Session;
 
-/// For pages a browser navigates to: not signed in redirects to the login.
-/// The page loaded in place answers 401 instead, since Datastar's fetch would
-/// follow a redirect into the issuer; the page's script sends it to the login.
+/// For pages a browser navigates to: not signed in redirects to the front page,
+/// and not to the login. The issuer remembers who signed in there and answers
+/// without asking, so going back to a page after signing out would sign the
+/// person in again.
+///
+/// The page followed in place answers 401 instead, since the fetch would follow
+/// the redirect. The browser then loads the address itself, and is redirected.
 pub struct PageSession(pub Session);
 
 impl FromRequestParts<AppState> for PageSession {
@@ -23,7 +27,7 @@ impl FromRequestParts<AppState> for PageSession {
             Ok(None) if askama_datastar::is_datastar(&parts.headers) => {
                 Err(AppError::Unauthorized.into_response())
             }
-            Ok(None) => Err(Redirect::to("/login").into_response()),
+            Ok(None) => Err(Redirect::to("/").into_response()),
             Err(e) => Err(e.into_response()),
         }
     }

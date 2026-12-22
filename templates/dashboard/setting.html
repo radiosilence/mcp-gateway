@@ -8,7 +8,7 @@
         kit::Field::new(label, kit::Select::new("value").disabled(true)).error(reason).id(self.id())
     }}
   {%- when SettingState::Ready { options, selected } %}
-    {%- let form = kit::Form::post(self.url()).id(self.id()).live() %}
+    {%- let form = kit::Form::post(self.save_url()).id(self.id()).live() %}
     <form {{ form.attrs() }}>
       {{
           form.field(kit::Field::new(

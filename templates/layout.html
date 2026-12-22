@@ -1,18 +1,27 @@
 <!doctype html>
 <html lang="en-GB">
   <head>
-    {{ kit::Head::new(self.css()).datastar("/assets/datastar.js").noindex() }}
-    {{ title }}
+    {{ kit::Head::new(assets::css_url()).noindex() }}
+    <title>{% block title %}MCP Gateway{% endblock %}</title>
+    {{ askamastar::head() }}
     <link
       rel="icon"
       href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔌</text></svg>"
     />
   </head>
-  <body data-signals="{{ signals }}">
+  <body{{ askamastar::body() }}>
     {{ kit::SkipLink::new("Skip to content", "main") }}
-    {{ main }}
-    {{ kit::Confirm::new("Cancel") }}
-    {{ kit::Navigation::new() }}
-    {{ self.flash() }}
+    <main id="main">{% block main %}{% endblock %}</main>
+    {#- What the browser alone knows of: a question being asked, and a flash, which also says a request that failed and
+        sends a session that has ended to the sign-in. #}
+    <div{{ askamastar::keep("kept") }}>
+      {{ kit::Confirm::new("Cancel") }}
+      {{
+          kit::Flash::region()
+              .failed("Something went wrong. Try again.")
+              .unreachable("The gateway could not be reached. Try again.")
+              .sign_in("/login")
+      }}
+    </div>
   </body>
 </html>

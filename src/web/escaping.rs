@@ -21,6 +21,7 @@ use axum::extract::{Json, Request};
 use axum::http::{StatusCode, header};
 use axum::routing::post;
 use serde_json::{Value, json};
+use tower::ServiceExt as _;
 
 use crate::auth::cookie::SESSION_COOKIE;
 use crate::auth::hydra::HydraAdmin;
@@ -115,6 +116,19 @@ async fn state(database_url: &str) -> AppState {
     }
 }
 
+/// The Postgres to run against. Without one a test is skipped, except in CI.
+fn database() -> Option<String> {
+    let url = std::env::var("TEST_DATABASE_URL").ok();
+    if url.is_none() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI runs the tests of the web UI: set TEST_DATABASE_URL to a Postgres"
+        );
+        eprintln!("skipped: set TEST_DATABASE_URL to a Postgres to run the tests of the web UI");
+    }
+    url
+}
+
 /// A request as the signed-in page makes it: a page load, or Datastar's
 /// request when `in_place`, a form's fields as the body of a POST.
 fn signed_in(
@@ -142,12 +156,7 @@ fn signed_in(
 
 #[tokio::test]
 async fn every_answer_escapes_what_others_control_exactly_once() {
-    let Ok(database_url) = std::env::var("TEST_DATABASE_URL") else {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "CI runs the escaping guard: set TEST_DATABASE_URL to a Postgres"
-        );
-        eprintln!("skipped: set TEST_DATABASE_URL to a Postgres to run the escaping guard");
+    let Some(database_url) = database() else {
         return;
     };
     let s = state(&database_url).await;
@@ -257,4 +266,49 @@ async fn every_answer_escapes_what_others_control_exactly_once() {
 
     found.extend(repeated);
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// Whoever sits down next finds neither the session nor the page it was used on.
+#[tokio::test]
+async fn signing_out_ends_the_session_and_no_page_is_stored() {
+    let Some(database_url) = database() else {
+        return;
+    };
+    let s = state(&database_url).await;
+    let session = s
+        .store
+        .create_session("signs-out", "somebody", 600)
+        .await
+        .unwrap();
+    let router = super::routes().with_state(s);
+    let ask = async |method: &str, address: &str, from: &str| {
+        let mut request = signed_in(method, address, &session, false, None);
+        request
+            .headers_mut()
+            .insert("sec-fetch-site", from.parse().unwrap());
+        router.clone().oneshot(request).await.unwrap()
+    };
+
+    let page = ask("GET", "/dashboard", "same-origin").await;
+    assert_eq!(page.status(), StatusCode::OK);
+    assert_eq!(page.headers()[header::CACHE_CONTROL], "no-store");
+
+    let refused = ask("POST", "/logout", "cross-site").await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let page = ask("GET", "/dashboard", "same-origin").await;
+    assert_eq!(
+        page.status(),
+        StatusCode::OK,
+        "another site signed them out"
+    );
+
+    let left = ask("POST", "/logout", "same-origin").await;
+    assert_eq!(left.status(), StatusCode::SEE_OTHER);
+    assert_eq!(left.headers()[header::LOCATION], "/");
+    let cookie = left.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.starts_with(SESSION_COOKIE), "{cookie}");
+
+    let page = ask("GET", "/dashboard", "same-origin").await;
+    // The login would sign them in again without asking.
+    assert_eq!(page.headers()[header::LOCATION], "/");
 }

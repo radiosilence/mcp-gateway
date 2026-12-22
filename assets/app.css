@@ -3316,6 +3316,10 @@
     margin-top: calc(var(--spacing) * 8);
   }
 
+  .block {
+    display: block;
+  }
+
   .flex {
     display: flex;
   }
@@ -3354,6 +3358,10 @@
 
   .min-w-0 {
     min-width: 0;
+  }
+
+  .shrink-0 {
+    flex-shrink: 0;
   }
 
   .items-center {

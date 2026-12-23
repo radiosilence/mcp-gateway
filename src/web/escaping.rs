@@ -11,55 +11,16 @@
 //! backend it serves itself. CI provides the database; without one it is
 //! skipped locally and refused in CI.
 
-use std::sync::Arc;
-use std::time::Duration;
-
 use askama_datastar::escaping::{Guard, escaped, get, send};
-use axum::Router;
-use axum::body::Body;
-use axum::extract::{Json, Request};
-use axum::http::{StatusCode, header};
-use axum::routing::post;
-use serde_json::{Value, json};
-use tower::ServiceExt as _;
+use axum::http::StatusCode;
+use serde_json::json;
 
-use crate::auth::cookie::SESSION_COOKIE;
-use crate::auth::hydra::HydraAdmin;
-use crate::config::{Config, Mcp};
-use crate::crypto::Cipher;
-use crate::state::AppState;
-use crate::store::{CredentialSet, Store};
+use super::fixture::{WAIT, backend, database, signed_in, state};
+use crate::config::Mcp;
+use crate::store::CredentialSet;
 
 /// Text shaped like markup, with every character escaping changes.
 const HOSTILE: &str = r#"<em>hostile "q" & 'x'</em>"#;
-const WAIT: Duration = Duration::from_secs(5);
-
-/// A backend answering the dashboard's questions with `HOSTILE` wherever it
-/// can: in a setting's choices, as a query's error, as a sync's refusal.
-async fn backend() -> String {
-    let app = Router::new().route(
-        "/graphql",
-        post(|Json(body): Json<Value>| async move {
-            let query = body["query"].as_str().unwrap_or_default();
-            Json(if query.contains("viewer") {
-                json!({"data": {"viewer": {"status": "CONNECTED"}}})
-            } else if query.contains("broken") {
-                json!({"errors": [{"message": HOSTILE}]})
-            } else if query.contains("mutation") {
-                json!({"data": {"set": {"success": false, "error": HOSTILE}}})
-            } else {
-                json!({"data": {"options": [
-                    {"value": HOSTILE, "label": HOSTILE, "isDefault": true},
-                    {"value": "plain", "label": HOSTILE},
-                ]}})
-            })
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await });
-    format!("http://{address}/graphql")
-}
 
 /// An MCP with every kind of field, one that is not connected yet, and one
 /// that takes no credentials, each named with markup.
@@ -89,77 +50,12 @@ fn registry(graphql: &str) -> Vec<Mcp> {
     .unwrap()
 }
 
-async fn state(database_url: &str) -> AppState {
-    let store = Store::connect(database_url, Cipher::new(&[7; 32]).unwrap())
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    let http = reqwest::Client::new();
-    let config = Config {
-        bind_addr: String::new(),
-        public_url: "https://gateway.test".into(),
-        database_url: database_url.into(),
-        token_enc_key: Vec::new(),
-        hydra_issuer: "https://issuer.test".into(),
-        hydra_admin_url: "http://127.0.0.1:9".into(),
-        oidc_client_id: String::new(),
-        oidc_client_secret: String::new(),
-        mcps: registry(&backend().await),
-    };
-    AppState {
-        hydra: HydraAdmin::new(&config.hydra_admin_url, &config.public_url, http.clone()).unwrap(),
-        config: Arc::new(config),
-        store,
-        proxy_http: http.clone(),
-        http,
-        questions: Default::default(),
-    }
-}
-
-/// The Postgres to run against. Without one a test is skipped, except in CI.
-fn database() -> Option<String> {
-    let url = std::env::var("TEST_DATABASE_URL").ok();
-    if url.is_none() {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "CI runs the tests of the web UI: set TEST_DATABASE_URL to a Postgres"
-        );
-        eprintln!("skipped: set TEST_DATABASE_URL to a Postgres to run the tests of the web UI");
-    }
-    url
-}
-
-/// A request as the signed-in page makes it: a page load, or Datastar's
-/// request when `in_place`, a form's fields as the body of a POST.
-fn signed_in(
-    method: &str,
-    address: &str,
-    session: &str,
-    in_place: bool,
-    form: Option<String>,
-) -> Request {
-    let mut request = Request::builder()
-        .method(method)
-        .uri(address)
-        .header(header::COOKIE, format!("{SESSION_COOKIE}={session}"));
-    if in_place {
-        request = request.header("datastar-request", "true");
-    }
-    match form {
-        Some(form) => request
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(Body::from(form)),
-        None => request.body(Body::empty()),
-    }
-    .unwrap()
-}
-
 #[tokio::test]
 async fn every_answer_escapes_what_others_control_exactly_once() {
     let Some(database_url) = database() else {
         return;
     };
-    let s = state(&database_url).await;
+    let s = state(&database_url, registry(&backend(HOSTILE).await)).await;
     // A subject of its own, so runs against one database do not meet.
     let sub = format!("guard-{}", std::process::id());
     let session = s.store.create_session(&sub, HOSTILE, 600).await.unwrap();
@@ -266,49 +162,4 @@ async fn every_answer_escapes_what_others_control_exactly_once() {
 
     found.extend(repeated);
     assert!(found.is_empty(), "{}", found.join("\n"));
-}
-
-/// Whoever sits down next finds neither the session nor the page it was used on.
-#[tokio::test]
-async fn signing_out_ends_the_session_and_no_page_is_stored() {
-    let Some(database_url) = database() else {
-        return;
-    };
-    let s = state(&database_url).await;
-    let session = s
-        .store
-        .create_session("signs-out", "somebody", 600)
-        .await
-        .unwrap();
-    let router = super::routes().with_state(s);
-    let ask = async |method: &str, address: &str, from: &str| {
-        let mut request = signed_in(method, address, &session, false, None);
-        request
-            .headers_mut()
-            .insert("sec-fetch-site", from.parse().unwrap());
-        router.clone().oneshot(request).await.unwrap()
-    };
-
-    let page = ask("GET", "/dashboard", "same-origin").await;
-    assert_eq!(page.status(), StatusCode::OK);
-    assert_eq!(page.headers()[header::CACHE_CONTROL], "no-store");
-
-    let refused = ask("POST", "/logout", "cross-site").await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-    let page = ask("GET", "/dashboard", "same-origin").await;
-    assert_eq!(
-        page.status(),
-        StatusCode::OK,
-        "another site signed them out"
-    );
-
-    let left = ask("POST", "/logout", "same-origin").await;
-    assert_eq!(left.status(), StatusCode::SEE_OTHER);
-    assert_eq!(left.headers()[header::LOCATION], "/");
-    let cookie = left.headers()[header::SET_COOKIE].to_str().unwrap();
-    assert!(cookie.starts_with(SESSION_COOKIE), "{cookie}");
-
-    let page = ask("GET", "/dashboard", "same-origin").await;
-    // The login would sign them in again without asking.
-    assert_eq!(page.headers()[header::LOCATION], "/");
 }

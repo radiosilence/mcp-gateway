@@ -30,7 +30,11 @@ mod asked;
 pub mod assets;
 #[cfg(test)]
 mod escaping;
+#[cfg(test)]
+mod fixture;
 mod page;
+#[cfg(test)]
+mod tests;
 
 pub use asked::Questions;
 

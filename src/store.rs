@@ -50,6 +50,14 @@ pub struct TokenMeta {
     pub updated_at: OffsetDateTime,
 }
 
+/// What of a user's values for an MCP is saved.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Saving {
+    Credentials,
+    /// One value beside them, which leaves [`TokenMeta::updated_at`] alone.
+    Setting,
+}
+
 /// A user's values for one MCP, keyed by [`crate::config::CredentialField::id`].
 /// Ordered so the encrypted blob is stable across saves of the same values.
 pub type CredentialSet = std::collections::BTreeMap<String, String>;
@@ -156,6 +164,7 @@ impl Store {
         &self,
         sub: &str,
         mcp_id: &str,
+        saving: Saving,
         merge: impl FnOnce(Option<&CredentialSet>) -> std::result::Result<CredentialSet, E>,
     ) -> Result<std::result::Result<(Option<CredentialSet>, CredentialSet), E>> {
         let mut tx = self.pool.begin().await?;
@@ -183,11 +192,13 @@ impl Store {
         sqlx::query(
             "INSERT INTO credentials (sub, mcp_id, enc_secret, updated_at)
              VALUES ($1, $2, $3, now())
-             ON CONFLICT (sub, mcp_id) DO UPDATE SET enc_secret = EXCLUDED.enc_secret, updated_at = now()",
+             ON CONFLICT (sub, mcp_id) DO UPDATE SET enc_secret = EXCLUDED.enc_secret,
+                 updated_at = CASE WHEN $4 THEN now() ELSE credentials.updated_at END",
         )
         .bind(sub)
         .bind(mcp_id)
         .bind(&sealed)
+        .bind(saving == Saving::Credentials)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -432,7 +443,7 @@ mod tests {
         assert_eq!(all.keys().collect::<Vec<_>>(), ["forms-bare"]);
 
         store
-            .update_credentials(&sub, "forms-unbound", |stored| {
+            .update_credentials(&sub, "forms-unbound", Saving::Credentials, |stored| {
                 assert!(stored.is_none());
                 Ok::<_, ()>(set("entered again"))
             })

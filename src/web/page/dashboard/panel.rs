@@ -1,26 +1,24 @@
 //! One MCP's panel: its badge, how to add it to Claude, its settings, and the
-//! form for its credentials. Saving or disconnecting answers with the panel
-//! redrawn, since nothing else draws it again.
+//! form for its credentials. Saving or disconnecting leads to the page, which
+//! is read again for it.
 
 use std::collections::HashMap;
 
-use askama::Template;
-use askama_datastar::{ElementPatchMode, Html};
-use askamastar::post;
+use askamastar::{Action, Address as _, Changes, Part, Said, post, said, view};
 use axum::extract::{Form, State};
-use axum::response::Response;
-use axum::response::sse::Event;
+use axum::response::{Redirect, Result};
 use koan_kit_web as kit;
 
 use super::badge::Badge;
-use super::setting::Setting;
+use super::setting::{self, Setting};
+use super::{Dashboard, Reader, Stored};
 use crate::auth::extract::FragmentSession;
 use crate::backend::sync::sync;
 use crate::config::{CredentialField, Mcp};
-use crate::error::AppResult;
+use crate::error::AppError;
 use crate::state::AppState;
-use crate::store::{CredentialSet, TokenMeta};
-use crate::web::{Draw, flash};
+use crate::store::{CredentialSet, Saving};
+use crate::web::asked::Saved;
 
 /// Where the credential form saves. What it holds is the registry's to say, so
 /// the fields are read beside it.
@@ -34,38 +32,44 @@ pub(in crate::web) struct Disconnect {
     mcp: String,
 }
 
-#[derive(Template)]
-#[template(path = "dashboard/panel.html")]
+/// Whose panel it is, by what is saved, and the sum of which asking each of its
+/// answers is of. What is asked again is then followed anew.
+type Key = (Saved, u64);
+
+#[view("dashboard/panel.html")]
 pub(super) struct Panel {
     mcp: String,
     name: String,
+    key: Key,
     badge: Badge,
     connection: Connection,
 }
 
 enum Connection {
     /// Nothing stored yet: the form, and where to get what it asks for.
-    Unconfigured { form: Html, help: Option<String> },
+    Unconfigured {
+        form: Credentials,
+        help: Option<String>,
+    },
     /// Takes no credentials, so it is connected as the person signs in.
     Open {
-        connector: Html,
-        settings: Vec<Html>,
+        connector: Connector,
+        settings: Vec<Setting>,
     },
     /// Credentials stored.
     Configured {
         /// When the credentials were last saved, in Unix milliseconds.
         updated_ms: i64,
-        connector: Html,
-        settings: Vec<Html>,
-        form: Html,
+        connector: Connector,
+        settings: Vec<Setting>,
+        form: Credentials,
     },
 }
 
 /// How to add the MCP to Claude: its connector URL, and the command that adds
 /// it to Claude Code.
-#[derive(Template)]
-#[template(path = "dashboard/connector.html")]
-struct Connector {
+#[view("dashboard/connector.html")]
+pub(super) struct Connector {
     mcp: String,
     url: String,
     command: String,
@@ -91,30 +95,56 @@ impl Connector {
     fn command_id(&self) -> String {
         format!("command-{}", self.mcp)
     }
+
+    fn claude_id(&self) -> String {
+        Self::folded_id(&self.mcp, "claude")
+    }
+
+    fn claude_code_id(&self) -> String {
+        Self::folded_id(&self.mcp, "claude-code")
+    }
+
+    /// The id of what says how to add `mcp` to `client`. `.` parts the two, as
+    /// it does in a setting's.
+    pub(super) fn folded_id(mcp: &str, client: &str) -> String {
+        format!("add-{mcp}.{client}")
+    }
 }
 
 /// The credential form, for connecting and for editing once connected.
 /// Settings are not in it: they are saved on their own.
-#[derive(Template)]
-#[template(path = "dashboard/credentials.html")]
+#[view("dashboard/credentials.html")]
 struct Credentials {
     mcp: String,
-    url: String,
     inputs: Vec<Input>,
-    connected: bool,
+    /// When they were last saved, in Unix milliseconds.
+    saved: Option<i64>,
 }
 
 impl Credentials {
     /// The form's id, which its fields' ids are built on: the same form is on
-    /// the page once per MCP.
+    /// the page once per MCP. Once saved it is another form, so that nothing
+    /// typed in the last is left in its fields, a secret least of all.
     fn id(&self) -> String {
-        format!("credentials-{}", self.mcp)
+        match self.saved {
+            Some(saved) => format!("credentials-{}.{saved}", self.mcp),
+            None => format!("credentials-{}", self.mcp),
+        }
+    }
+
+    /// The id of what it is folded into once there is something to edit.
+    fn edit_id(&self) -> String {
+        format!("edit-{}", self.id())
+    }
+
+    fn save(&self) -> Action {
+        Save::at(self.mcp.as_str())
     }
 
     fn submit(&self) -> &'static str {
-        match self.connected {
-            true => "Save",
-            false => "Connect",
+        match self.saved {
+            Some(_) => "Save",
+            None => "Connect",
         }
     }
 }
@@ -193,47 +223,29 @@ impl Panel {
         format!("panel-{mcp}")
     }
 
-    /// One MCP as the page shows it, from what is stored for it.
-    pub(super) fn of(
-        s: &AppState,
-        sub: &str,
-        mcp: &Mcp,
-        stored: Option<(CredentialSet, TokenMeta)>,
-    ) -> Self {
-        let (values, meta) = match &stored {
-            Some((values, meta)) => (Some(values), Some(meta)),
-            None => (None, None),
+    /// One MCP as the page shows it, from what is stored for it and what its
+    /// backend has said of that.
+    fn of(cx: &Reader, mcp: &Mcp, key: Key, stored: Option<&Stored>) -> Self {
+        let (saved, _) = &key;
+        let values = stored.map(|(values, _)| values);
+        let settings = || Setting::all(cx, mcp, saved, values);
+        let connector = || Connector::of(&cx.state, mcp);
+        let updated_ms = saved
+            .at
+            .map(|at| at.unix_timestamp() * 1000 + i64::from(at.millisecond()));
+        let fields = mcp.fields.iter().filter(|f| f.options_query.is_none());
+        let form = || Credentials {
+            mcp: mcp.id.clone(),
+            inputs: fields.map(|f| Input::of(f, values)).collect(),
+            saved: updated_ms,
         };
-        let connector = || Connector::of(s, mcp).draw();
-        let settings = || {
-            mcp.fields
-                .iter()
-                .filter(|f| f.options_query.is_some())
-                .map(|f| Setting::of(s, sub, mcp, f, values.zip(meta)).draw())
-                .collect()
-        };
-        let form = || {
-            Credentials {
-                mcp: mcp.id.clone(),
-                url: Save::at(mcp.id.as_str()).to_string(),
-                inputs: mcp
-                    .fields
-                    .iter()
-                    .filter(|f| f.options_query.is_none())
-                    .map(|f| Input::of(f, values))
-                    .collect(),
-                connected: meta.is_some(),
-            }
-            .draw()
-        };
-        let connection = match (mcp.no_auth, meta) {
+        let connection = match (mcp.no_auth, updated_ms) {
             (true, _) => Connection::Open {
                 connector: connector(),
                 settings: settings(),
             },
-            (false, Some(meta)) => Connection::Configured {
-                updated_ms: meta.updated_at.unix_timestamp() * 1000
-                    + i64::from(meta.updated_at.millisecond()),
+            (false, Some(updated_ms)) => Connection::Configured {
+                updated_ms,
                 connector: connector(),
                 settings: settings(),
                 form: form(),
@@ -246,8 +258,9 @@ impl Panel {
         Self {
             mcp: mcp.id.clone(),
             name: mcp.name.clone(),
-            badge: Badge::of(s, sub, mcp, meta),
+            badge: Badge::of(cx, mcp, saved),
             connection,
+            key,
         }
     }
 
@@ -255,8 +268,8 @@ impl Panel {
         Self::id_of(&self.mcp)
     }
 
-    fn disconnect_url(&self) -> String {
-        Disconnect::at(self.mcp.as_str()).to_string()
+    fn disconnect(&self) -> Action {
+        Disconnect::at(self.mcp.as_str())
     }
 
     fn disconnect_question(&self) -> String {
@@ -267,16 +280,29 @@ impl Panel {
     }
 }
 
-/// The panel re-read from the store, as the answer to every change to it.
-/// It replaces the panel rather than morphing into it, since a morph keeps
-/// what was typed into an input the server left empty, a secret included.
-async fn redrawn(s: &AppState, sub: &str, mcp: &Mcp) -> AppResult<Event> {
-    let stored = s.store.get_credentials_with_meta(sub, &mcp.id).await?;
-    Ok(Panel::of(s, sub, mcp, stored)
-        .draw()
-        .patch()
-        .mode(ElementPatchMode::Replace)
-        .into())
+/// A panel follows the answers it waits for, each of which lands once. What is
+/// on it besides changes by the person's own action, which leads to the page.
+impl Part for Panel {
+    type Key = Key;
+    type Cx = Reader;
+
+    fn key(&self) -> Key {
+        self.key.clone()
+    }
+
+    async fn load(key: Key, cx: &Reader) -> Result<Self> {
+        let mcp = super::mcp(&cx.state, &key.0.mcp)?;
+        let stored = cx.stored(mcp, &key.0).await?;
+        Ok(Self::of(cx, mcp, key, stored.as_ref()))
+    }
+
+    fn changes((saved, _): Key, cx: &Reader) -> Changes {
+        let verdict = cx.state.questions.verdicts.landing(&saved);
+        match cx.state.config.mcp(&saved.mcp) {
+            Some(mcp) => verdict.or(setting::landing(cx, mcp, &saved)),
+            None => verdict,
+        }
+    }
 }
 
 /// One input per field. A plain map: `serde_urlencoded` cannot deserialize a
@@ -290,11 +316,11 @@ pub(in crate::web) async fn save(
     State(s): State<AppState>,
     FragmentSession(session): FragmentSession,
     Form(form): Form<CredentialForm>,
-) -> AppResult<Response> {
+) -> Result<(Said, Redirect), AppError> {
     let mcp = super::mcp(&s, &mcp)?;
     let saved = s
         .store
-        .update_credentials(&session.sub, &mcp.id, |stored| {
+        .update_credentials(&session.sub, &mcp.id, Saving::Credentials, |stored| {
             let mut values = CredentialSet::new();
             for field in &mcp.fields {
                 let submitted = form.get(&field.id).map(String::as_str);
@@ -306,19 +332,13 @@ pub(in crate::web) async fn save(
             Ok::<_, String>(values)
         })
         .await?;
-    let (stored, values) = match saved {
-        Ok(saved) => saved,
-        Err(complaint) => return Ok(askama_datastar::events([flash(Err(&complaint))])),
-    };
-    let said = match sync(&s, mcp, &values, stored.as_ref()).await {
+    let (stored, values) = saved.map_err(AppError::BadRequest)?;
+    let words = match sync(&s, mcp, &values, stored.as_ref()).await {
         // Stored either way: the proxy injects the gateway's value regardless.
-        Some(complaint) => Err(format!("Saved. {complaint}")),
-        None => Ok("Saved".to_string()),
+        Some(complaint) => format!("Saved. {complaint}"),
+        None => "Saved".to_string(),
     };
-    Ok(askama_datastar::events([
-        redrawn(&s, &session.sub, mcp).await?,
-        flash(said.as_deref().map_err(String::as_str)),
-    ]))
+    Ok((said(words), Dashboard::at().redirect()))
 }
 
 /// Wipe the stored credentials, once the page's Confirm has asked.
@@ -326,14 +346,10 @@ pub(in crate::web) async fn disconnect(
     State(s): State<AppState>,
     FragmentSession(session): FragmentSession,
     Disconnect { mcp }: Disconnect,
-) -> AppResult<Response> {
+) -> Result<(Said, Redirect), AppError> {
     let mcp = super::mcp(&s, &mcp)?;
     s.store.delete_credential(&session.sub, &mcp.id).await?;
-    Ok(askama_datastar::events([
-        redrawn(&s, &session.sub, mcp).await?,
-        flash(Ok("Disconnected")),
-        kit::Confirm::close().into(),
-    ]))
+    Ok((said("Disconnected"), Dashboard::at().redirect()))
 }
 
 /// What to store for one field, given what the form sent and what is stored.

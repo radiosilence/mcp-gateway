@@ -1,30 +1,22 @@
 //! A setting: a field whose choices come from the backend, such as the
 //! calendar new events go to. Offered once credentials are stored, outside
-//! the credential form, and saved on its own as soon as it changes. The
-//! panel draws it loading, and it loads its choices once the page is up.
+//! the credential form, and saved on its own as soon as it changes.
 
-use askama::Template;
-use askamastar::{get, post};
+use askamastar::{Action, Changes, Said, post, said, view};
 use axum::extract::State;
-use axum::response::Response;
+use axum::http::StatusCode;
+use axum::response::Result;
 use koan_kit_web as kit;
 
-use super::stamp;
+use super::{Reader, Stored};
 use crate::auth::extract::FragmentSession;
 use crate::backend::choices::{self, Choice};
 use crate::backend::sync::sync;
 use crate::config::{CredentialField, Mcp};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
-use crate::store::{CredentialSet, TokenMeta};
-use crate::web::{Draw, flash, one};
-
-/// Where a setting loads its choices from.
-#[get("/dashboard/{mcp}/settings/{field}")]
-pub(in crate::web) struct Choices {
-    mcp: String,
-    field: String,
-}
+use crate::store::{CredentialSet, Saving};
+use crate::web::asked::Saved;
 
 /// Where a change to one is saved.
 #[post("/dashboard/{mcp}/settings/{field}")]
@@ -34,8 +26,7 @@ pub(in crate::web) struct Choose {
     value: String,
 }
 
-#[derive(Template)]
-#[template(path = "dashboard/setting.html")]
+#[view("dashboard/setting.html")]
 pub(super) struct Setting {
     mcp: String,
     field: String,
@@ -44,6 +35,7 @@ pub(super) struct Setting {
 }
 
 pub(super) enum SettingState {
+    /// The backend is being asked.
     Loading,
     /// The choices, as `(value, label)`, the first the backend's own default.
     Ready {
@@ -62,43 +54,79 @@ impl Setting {
         format!("setting-{mcp}.{field}")
     }
 
-    /// The setting as the page draws it: its choices when the backend's
-    /// answer stands, and loading otherwise.
-    pub(super) fn of(
-        s: &AppState,
-        sub: &str,
-        mcp: &Mcp,
-        field: &CredentialField,
-        stored: Option<(&CredentialSet, &TokenMeta)>,
-    ) -> Self {
-        let answer = s
-            .questions
-            .choices
-            .peek(&key(sub, mcp, field, stored.map(|(_, meta)| meta)));
-        let current = stored.and_then(|(values, _)| values.get(&field.id));
-        Self::new(mcp, field, answer.map(|a| SettingState::of(a, current)))
-    }
-
-    fn new(mcp: &Mcp, field: &CredentialField, state: Option<SettingState>) -> Self {
-        Self {
-            mcp: mcp.id.clone(),
-            field: field.id.clone(),
-            label: field.label.clone(),
-            state: state.unwrap_or(SettingState::Loading),
-        }
-    }
-
     fn id(&self) -> String {
         Self::id_of(&self.mcp, &self.field)
     }
 
-    fn url(&self) -> String {
-        Choices::at(self.mcp.as_str(), self.field.as_str()).to_string()
+    /// The settings of `mcp`, with the choices the backend has given for what
+    /// is `saved`, and those of them that are `stored`.
+    pub(super) fn all(
+        cx: &Reader,
+        mcp: &Mcp,
+        saved: &Saved,
+        stored: Option<&CredentialSet>,
+    ) -> Vec<Self> {
+        let of = |(field, _): (&CredentialField, _)| {
+            let answer = || {
+                let choices = &cx.state.questions.choices;
+                choices.answer(&(saved.clone(), field.id.clone()))
+            };
+            let state = match stored {
+                None => SettingState::Failed("Connect the account first".into()),
+                Some(values) => match answer() {
+                    Some(answer) => SettingState::of(answer, values.get(&field.id)),
+                    None => SettingState::Loading,
+                },
+            };
+            Self {
+                mcp: mcp.id.clone(),
+                field: field.id.clone(),
+                label: field.label.clone(),
+                state,
+            }
+        };
+        settings(mcp).map(of).collect()
     }
 
-    fn save_url(&self) -> String {
-        Choose::at(self.mcp.as_str(), self.field.as_str()).to_string()
+    fn save(&self) -> Action {
+        Choose::at(self.mcp.as_str(), self.field.as_str())
     }
+}
+
+/// The fields of `mcp` that are settings, each with the query for its choices.
+fn settings(mcp: &Mcp) -> impl Iterator<Item = (&CredentialField, &str)> {
+    let fields = mcp.fields.iter();
+    fields.filter_map(|field| Some((field, field.options_query.as_deref()?)))
+}
+
+/// Asks the backend for the choices of each setting, once there are
+/// credentials to ask with. Returns the sum of which asking each is.
+pub(super) fn ask(cx: &Reader, mcp: &Mcp, saved: &Saved, stored: Option<&Stored>) -> u64 {
+    let Some((values, _)) = stored else {
+        return 0;
+    };
+    let ask = |(field, query): (&CredentialField, &str)| {
+        let question = (saved.clone(), field.id.clone());
+        cx.state.questions.choices.ask(question, || {
+            let (state, mcp) = (cx.state.clone(), mcp.clone());
+            let (values, query) = (values.clone(), query.to_string());
+            async move {
+                let choices = choices::fetch(&state, &mcp, &values, &query).await;
+                choices.map_err(|e| e.to_string())
+            }
+        })
+    };
+    settings(mcp).map(ask).sum()
+}
+
+/// Says so as the choices of each setting land.
+pub(super) fn landing(cx: &Reader, mcp: &Mcp, saved: &Saved) -> Changes {
+    let choices = &cx.state.questions.choices;
+    let landing =
+        |(field, _): (&CredentialField, _)| choices.landing(&(saved.clone(), field.id.clone()));
+    settings(mcp)
+        .map(landing)
+        .fold(Changes::default(), Changes::or)
 }
 
 impl SettingState {
@@ -132,91 +160,46 @@ impl SettingState {
     }
 }
 
-/// The question a setting asks: its choices, for these credentials as last
-/// saved.
-fn key(sub: &str, mcp: &Mcp, field: &CredentialField, stored: Option<&TokenMeta>) -> String {
-    format!("{sub}\n{}\n{}\n{}", mcp.id, field.id, stamp(stored))
-}
-
-fn setting<'a>(mcp: &'a Mcp, field_id: &str) -> AppResult<(&'a CredentialField, &'a str)> {
-    mcp.fields
-        .iter()
-        .find(|f| f.id == field_id)
-        .and_then(|f| Some((f, f.options_query.as_deref()?)))
+fn setting<'a>(mcp: &'a Mcp, id: &str) -> AppResult<&'a CredentialField> {
+    let mut settings = settings(mcp).map(|(field, _)| field);
+    settings
+        .find(|field| field.id == id)
         .ok_or(AppError::NotFound)
 }
 
-/// The setting with its choices, asked of the backend through the server's
-/// questions. A failure answers with the backend's reason in the control's
-/// place, and the rest of the page is unaffected.
-pub(in crate::web) async fn serve(
-    State(s): State<AppState>,
-    FragmentSession(session): FragmentSession,
-    Choices { mcp, field }: Choices,
-) -> AppResult<Response> {
-    let mcp = super::mcp(&s, &mcp)?;
-    let (field, query) = setting(mcp, &field)?;
-    let Some((values, meta)) = s
-        .store
-        .get_credentials_with_meta(&session.sub, &mcp.id)
-        .await?
-    else {
-        let failed = SettingState::Failed("Connect the account first".into());
-        return Ok(one(Setting::new(mcp, field, Some(failed)).draw()));
-    };
-    let key = key(&session.sub, mcp, field, Some(&meta));
-    let answer = {
-        let (s, mcp, values, query) = (s.clone(), mcp.clone(), values.clone(), query.to_string());
-        s.questions
-            .choices
-            .clone()
-            .answer(key, async move {
-                choices::fetch(&s, &mcp, &values, &query)
-                    .await
-                    .map_err(|e| e.to_string())
-            })
-            .await
-            .unwrap_or_else(|| Err("the backend could not be asked".into()))
-    };
-    let state = SettingState::of(answer, values.get(&field.id));
-    Ok(one(Setting::new(mcp, field, Some(state)).draw()))
-}
-
 /// Save one setting, then tell the backend. The select already shows the
-/// choice, so the answer is a flash saying how it went.
+/// choice, so the answer only says how it went.
 pub(in crate::web) async fn save(
     State(s): State<AppState>,
     FragmentSession(session): FragmentSession,
     Choose { mcp, field, value }: Choose,
-) -> AppResult<Response> {
+) -> Result<(Said, StatusCode)> {
     let mcp = super::mcp(&s, &mcp)?;
-    let (field, _) = setting(mcp, &field)?;
+    let field = setting(mcp, &field)?;
     let value = value.trim();
     if value.chars().any(char::is_control) {
         let complaint = format!("{} contains characters that can't be sent", field.label);
-        return Ok(askama_datastar::events([flash(Err(&complaint))]));
+        return Err(AppError::BadRequest(complaint).into());
     }
     let saved = s
         .store
-        .update_credentials(&session.sub, &mcp.id, |stored| {
+        .update_credentials(&session.sub, &mcp.id, Saving::Setting, |stored| {
             let mut values = stored.cloned().ok_or("Connect the account first")?;
             match value.is_empty() {
                 true => values.remove(&field.id),
                 false => values.insert(field.id.clone(), value.to_string()),
             };
             Ok::<_, &str>(values)
-        })
-        .await?;
-    let said = match saved {
-        Err(complaint) => Err(complaint.to_string()),
-        Ok((stored, values)) => match sync(&s, mcp, &values, stored.as_ref()).await {
-            Some(refused) => Err(refused),
-            None => Ok(format!("{} saved", field.label)),
-        },
-    };
-    Ok(askama_datastar::events([flash(
-        said.as_deref().map_err(String::as_str),
-    )]))
+        });
+    let saved = saved.await.map_err(AppError::from)?;
+    let (stored, values) = saved.map_err(|complaint| AppError::BadRequest(complaint.into()))?;
+    if let Some(refused) = sync(&s, mcp, &values, stored.as_ref()).await {
+        return Err((StatusCode::BAD_GATEWAY, refused).into());
+    }
+    Ok((
+        said(format!("{} saved", field.label)),
+        StatusCode::NO_CONTENT,
+    ))
 }
 
 #[cfg(test)]
@@ -287,8 +270,7 @@ mod tests {
             label: "Calendar".into(),
             state,
         }
-        .render()
-        .unwrap()
+        .to_string()
     }
 
     /// A patch aimed at an id nothing carries fails silently.
@@ -308,9 +290,9 @@ mod tests {
     }
 
     #[test]
-    fn only_a_loading_setting_loads() {
+    fn only_a_loading_setting_is_busy() {
         let loading = setting(SettingState::Loading);
-        assert!(loading.contains(r#"data-url="/dashboard/caldav/settings/calendar""#));
-        assert!(!setting(SettingState::Failed("no".into())).contains("data-init"));
+        assert!(loading.contains(r#"aria-busy="true""#));
+        assert!(!setting(SettingState::Failed("no".into())).contains("aria-busy"));
     }
 }

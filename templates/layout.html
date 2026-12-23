@@ -14,7 +14,7 @@
     <main id="main">{% block main %}{% endblock %}</main>
     {#- What the browser alone knows of: a question being asked, and a flash, which also says a request that failed and
         sends a session that has ended to the sign-in. #}
-    <div{{ askamastar::keep("kept") }}>
+    <div{{ askamastar::keep("kept") }}{{ kit::server_clock() }}>
       {{ kit::Confirm::new("Cancel") }}
       {{
           kit::Flash::region()

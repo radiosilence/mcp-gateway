@@ -2,23 +2,18 @@
 //! by Datastar.
 //!
 //! Each page is a module under [`page`] drawn by its own template directory
-//! inside the shared layout, and served by askamastar at its typed address. A
-//! page names a few regions by id, and Datastar morphs a region whole when the
-//! server sends it again: an action's answer, or a region that loads itself
-//! once the page is up. Markup comes from templates and the kit's components
+//! inside the shared layout, and served by askamastar at its typed address.
+//! What of a page can change while it is open is a part of it, which is loaded
+//! and sent by itself. Markup comes from templates and the kit's components
 //! alone, so every value in it is escaped exactly once, where a template
 //! writes it. ARCHITECTURE.md describes the layout.
 
-use askama::Template;
-use askama_datastar::Html;
 use askamastar::RouterExt as _;
 use axum::Router;
 use axum::http::{HeaderValue, header};
 use axum::middleware::map_response;
 use axum::response::Response;
-use axum::response::sse::Event;
 use axum::routing::get;
-use koan_kit_web as kit;
 use tower_governor::GovernorLayer;
 use tower_governor::governor::GovernorConfigBuilder;
 use tower_governor::key_extractor::SmartIpKeyExtractor;
@@ -30,16 +25,20 @@ mod asked;
 pub mod assets;
 #[cfg(test)]
 mod escaping;
+#[cfg(test)]
+mod fixture;
 mod page;
+#[cfg(test)]
+mod tests;
 
 pub use asked::Questions;
 
 /// Every route the browser uses, in one place: the pages, the actions they
-/// post to and the regions they load, the sign-in round trip, and the assets.
+/// post to, the sign-in round trip, and the assets.
 /// A page's or an action's path is on its struct, beside its handler, and
 /// askamastar refuses a POST that another site's page sent.
 pub fn routes() -> Router<AppState> {
-    use page::dashboard::{self, Dashboard, badge, panel, setting};
+    use page::dashboard::{self, Dashboard, panel, setting};
     use page::sign_in::SignIn;
 
     let pages = Router::new()
@@ -50,8 +49,6 @@ pub fn routes() -> Router<AppState> {
         .handle(dashboard::sign_out)
         .handle(panel::save)
         .handle(panel::disconnect)
-        .handle(badge::serve)
-        .handle(setting::serve)
         .handle(setting::save);
 
     // Only the sign-in round trip is rate limited, keyed on the client IP from
@@ -93,37 +90,4 @@ async fn unstored(mut page: Response) -> Response {
     page.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     page
-}
-
-/// A view rendered as markup, which another template embeds as it is:
-/// everything in it was escaped as the view was rendered. A view that fails
-/// to render is logged and drawn as nothing.
-trait Draw: Template + Sized {
-    fn draw(&self) -> Html {
-        Html::render(self).unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "could not render a view");
-            Html::new()
-        })
-    }
-}
-
-impl<T: Template> Draw for T {}
-
-/// The regions in `html` as a patch, each morphed into the page by its id.
-fn patch(html: Html) -> Event {
-    html.patch().into()
-}
-
-/// One region as the whole answer.
-fn one(html: Html) -> Response {
-    askama_datastar::events([patch(html)])
-}
-
-/// What an action says about itself, over the page.
-fn flash(ok: Result<&str, &str>) -> Event {
-    let flash = match ok {
-        Ok(said) => kit::Flash::ok(said),
-        Err(wrong) => kit::Flash::bad(wrong),
-    };
-    patch(flash.html())
 }

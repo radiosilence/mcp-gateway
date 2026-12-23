@@ -1,8 +1,10 @@
-//! Signed-in-ness as an extractor, so a handler cannot be written without it.
+//! Who is signed in: for an action as an extractor, so a handler cannot be
+//! written without it, and for a page as it is loaded.
 
 use axum::extract::FromRequestParts;
+use axum::http::HeaderMap;
 use axum::http::request::Parts;
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::{Redirect, Result as Answer};
 
 use crate::auth::routes::current_session;
 use crate::error::AppError;
@@ -16,20 +18,14 @@ use crate::store::Session;
 ///
 /// The page followed in place answers 401 instead, since the fetch would follow
 /// the redirect. The browser then loads the address itself, and is redirected.
-pub struct PageSession(pub Session);
-
-impl FromRequestParts<AppState> for PageSession {
-    type Rejection = Response;
-
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
-        match current_session(state, &parts.headers).await {
-            Ok(Some(session)) => Ok(Self(session)),
-            Ok(None) if askama_datastar::is_datastar(&parts.headers) => {
-                Err(AppError::Unauthorized.into_response())
-            }
-            Ok(None) => Err(Redirect::to("/").into_response()),
-            Err(e) => Err(e.into_response()),
-        }
+///
+/// A page and its parts ask each time they are loaded: one may be open when its
+/// session ends.
+pub async fn page_session(state: &AppState, headers: &HeaderMap) -> Answer<Session> {
+    match current_session(state, headers).await? {
+        Some(session) => Ok(session),
+        None if askama_datastar::is_datastar(headers) => Err(AppError::Unauthorized.into()),
+        None => Err(Redirect::to("/").into()),
     }
 }
 

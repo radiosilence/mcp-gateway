@@ -1,14 +1,14 @@
-{#- The region a setting stands in. Loading, it fetches its replacement as the page starts: this setting, with its
-    choices or the backend's reason for giving none. Ready, a change saves the setting on its own. -#}
+{#- The field that a setting is: waiting for its choices, with the backend's reason for giving none, or with them, when a
+    change saves the setting on its own. -#}
 {%- match state %}
   {%- when SettingState::Loading %}
-    {{ kit::Field::new(label, kit::Select::new("value")).loads(self.url()).id(self.id()) }}
+    {{ kit::Field::new(label, kit::Select::new("value")).busy(true).id(self.id()) }}
   {%- when SettingState::Failed with (reason) %}
     {{
         kit::Field::new(label, kit::Select::new("value").disabled(true)).error(reason).id(self.id())
     }}
   {%- when SettingState::Ready { options, selected } %}
-    {%- let form = kit::Form::post(self.save_url()).id(self.id()).live() %}
+    {%- let form = kit::Form::post(self.save()).id(self.id()).live() %}
     <form {{ form.attrs() }}>
       {{
           form.field(kit::Field::new(

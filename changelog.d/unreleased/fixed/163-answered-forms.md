@@ -1,0 +1,1 @@
+- **A press that nothing answers says so, and is sent once.** Where the connection failed as credentials were saved, the form stopped turning and the page said nothing. Any other button was sent again and again. The first failure is said at once now, and what was typed stays. Takes askamastar 0.3.3 and koan-kit-web 0.29.1.

@@ -1,0 +1,1 @@
+- **A gateway that stops ends its open pages at once.** They wait for the next one and stay as they are meanwhile.

@@ -54,7 +54,7 @@ reqwest = { version = "0.13", default-features = false, features = [
 # the kōan web kit's components, whose askama_datastar is this one.
 askama = "0.16"
 askama_datastar = "0.3.2"
-askamastar = { git = "https://github.com/radiosilence/askamastar", rev = "9bfe707" }
+askamastar = "0.3.0"
 koan-kit-web = "0.28.0"
 
 serde = { version = "1", features = ["derive"] }

@@ -56,9 +56,14 @@ pub async fn backend(words: &'static str) -> String {
             })
         }),
     );
+    serve(app).await
+}
+
+/// The address of `/graphql` on `backend`, which is served from now on.
+pub async fn serve(backend: Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await });
+    tokio::spawn(async move { axum::serve(listener, backend).await });
     format!("http://{address}/graphql")
 }
 

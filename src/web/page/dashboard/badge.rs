@@ -1,30 +1,12 @@
 //! One MCP's connection badge: whether its backend accepts what is stored.
-//! The panel draws it checking, and it loads its own answer once the page is
-//! up, so a slow backend cannot hold the page.
 
-use askama::Template;
-use askamastar::get;
-use axum::extract::State;
-use axum::response::Response;
 use koan_kit_web as kit;
 
-use super::stamp;
-use crate::auth::extract::FragmentSession;
+use super::{Reader, Stored};
 use crate::backend::verify::{Verified, verify};
 use crate::config::Mcp;
-use crate::error::AppResult;
-use crate::state::AppState;
-use crate::store::TokenMeta;
-use crate::web::{Draw, one};
+use crate::web::asked::Saved;
 
-/// Where a badge loads its answer from.
-#[get("/dashboard/{mcp}/status")]
-pub(in crate::web) struct Checked {
-    mcp: String,
-}
-
-#[derive(Template)]
-#[template(path = "dashboard/badge.html")]
 pub(super) struct Badge {
     mcp: String,
     state: BadgeState,
@@ -32,7 +14,7 @@ pub(super) struct Badge {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BadgeState {
-    /// The backend is being asked; the badge loads its answer.
+    /// The backend is being asked.
     Checking,
     NotConfigured,
     /// The backend accepted the credentials, or no check is declared, so there
@@ -54,17 +36,15 @@ impl Badge {
         format!("badge-{mcp}")
     }
 
-    /// The badge for `mcp` as the page draws it: settled when there is nothing
-    /// to ask, or the backend's answer stands, and checking otherwise.
-    pub(super) fn of(s: &AppState, sub: &str, mcp: &Mcp, stored: Option<&TokenMeta>) -> Self {
-        let state = match (mcp.no_auth || stored.is_some(), mcp.verify.is_some()) {
+    /// The badge of `mcp`, by what the backend has said of what is `saved`.
+    pub(super) fn of(cx: &Reader, mcp: &Mcp, saved: &Saved) -> Self {
+        let state = match (mcp.no_auth || saved.at.is_some(), mcp.verify.is_some()) {
             (false, _) => BadgeState::NotConfigured,
             (true, false) => BadgeState::Connected,
-            (true, true) => s
-                .questions
-                .verdicts
-                .peek(&key(sub, mcp, stored))
-                .map_or(BadgeState::Checking, |v| BadgeState::settled(mcp, v)),
+            (true, true) => match cx.state.questions.verdicts.answer(saved) {
+                Some(verdict) => BadgeState::settled(mcp, verdict),
+                None => BadgeState::Checking,
+            },
         };
         Self {
             mcp: mcp.id.clone(),
@@ -76,15 +56,9 @@ impl Badge {
         Self::id_of(&self.mcp)
     }
 
-    fn url(&self) -> String {
-        Checked::at(self.mcp.as_str()).to_string()
-    }
-
-    /// The badge as the panel's card and its own answer both draw it. Checking,
-    /// it loads its answer.
     pub(super) fn status(&self) -> kit::Status<'static> {
         let status = match self.state {
-            BadgeState::Checking => kit::Status::wait("Checking…").loads(self.url()),
+            BadgeState::Checking => kit::Status::wait("Checking…").busy(true),
             BadgeState::NotConfigured => kit::Status::warn("Not configured"),
             BadgeState::Connected => kit::Status::ok("Connected"),
             BadgeState::Rejected { no_auth: true } => kit::Status::bad("Backend signed out"),
@@ -107,42 +81,18 @@ impl BadgeState {
     }
 }
 
-/// The question a badge asks: whether these credentials, as last saved, work.
-fn key(sub: &str, mcp: &Mcp, stored: Option<&TokenMeta>) -> String {
-    format!("{sub}\n{}\n{}", mcp.id, stamp(stored))
-}
-
-/// The badge's answer, asked of the backend through the server's questions.
-pub(in crate::web) async fn serve(
-    State(s): State<AppState>,
-    FragmentSession(session): FragmentSession,
-    Checked { mcp }: Checked,
-) -> AppResult<Response> {
-    let mcp = super::mcp(&s, &mcp)?;
-    let stored = s
-        .store
-        .get_credentials_with_meta(&session.sub, &mcp.id)
-        .await?;
-    let (values, meta) = stored.unzip();
-    let key = key(&session.sub, mcp, meta.as_ref());
-    let verdict = {
-        let (s, mcp) = (s.clone(), mcp.clone());
-        s.questions
-            .verdicts
-            .clone()
-            .answer(key, async move { verify(&s, &mcp, values.as_ref()).await })
-            .await
-            .unwrap_or(Verified::Unknown)
-    };
-    let state = match mcp.no_auth || meta.is_some() {
-        true => BadgeState::settled(mcp, verdict),
-        false => BadgeState::NotConfigured,
-    };
-    Ok(one(Badge {
-        mcp: mcp.id.clone(),
-        state,
+/// Asks whether the backend accepts what is `stored`, if there is anything to
+/// ask.
+pub(super) fn ask(cx: &Reader, mcp: &Mcp, saved: &Saved, stored: Option<&Stored>) {
+    if mcp.verify.is_none() || !(mcp.no_auth || stored.is_some()) {
+        return;
     }
-    .draw()))
+    let verdicts = &cx.state.questions.verdicts;
+    verdicts.ask(saved.clone(), cx.opens(), || {
+        let values = stored.map(|(values, _)| values.clone());
+        let (state, mcp) = (cx.state.clone(), mcp.clone());
+        async move { verify(&state, &mcp, values.as_ref()).await }
+    });
 }
 
 #[cfg(test)]
@@ -154,8 +104,8 @@ mod tests {
             mcp: "caldav".into(),
             state,
         }
-        .render()
-        .unwrap()
+        .status()
+        .to_string()
     }
 
     const SETTLED: [BadgeState; 6] = [
@@ -167,16 +117,11 @@ mod tests {
         BadgeState::Unknown { no_auth: true },
     ];
 
-    /// An answer that kept its URL would fetch itself for as long as the tab
-    /// is open.
     #[test]
-    fn only_a_checking_badge_loads() {
-        assert!(badge(BadgeState::Checking).contains(r#"data-url="/dashboard/caldav/status""#));
+    fn only_a_checking_badge_is_busy() {
+        assert!(badge(BadgeState::Checking).contains("busy"));
         for state in SETTLED {
-            assert!(
-                !badge(state).contains("data-init"),
-                "{state:?} loads itself"
-            );
+            assert!(!badge(state).contains("busy"), "{state:?}");
         }
     }
 

@@ -1,14 +1,24 @@
 //! The dashboard as a browser asks for it, against a real Postgres.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use askama_datastar::escaping::send;
+use axum::Router;
+use axum::body::BodyDataStream;
 use axum::http::{StatusCode, header};
+use axum::response::Response;
+use axum::routing::post;
+use futures_util::StreamExt as _;
 use serde_json::json;
+use tokio::sync::oneshot;
 use tower::ServiceExt as _;
 
-use super::fixture::{WAIT, backend, database, signed_in, state};
+use super::asked::Saved;
+use super::fixture::{WAIT, backend, database, serve, signed_in, state};
 use crate::auth::cookie::SESSION_COOKIE;
+use crate::backend::verify::Verified;
 use crate::config::Mcp;
 use crate::state::AppState;
 use crate::store::CredentialSet;
@@ -58,6 +68,249 @@ async fn signing_out_ends_the_session_and_no_page_is_stored() {
     assert_eq!(page.headers()[header::LOCATION], "/");
 }
 
+/// The stream a page opens that was last sent the version `seen`.
+async fn follow(router: &Router, session: &str, seen: &str) -> Response {
+    let mut request = signed_in("GET", "/dashboard", session, true, None);
+    let seen = seen.parse().unwrap();
+    request.headers_mut().insert("last-event-id", seen);
+    router.clone().oneshot(request).await.unwrap()
+}
+
+/// What a stream sends next, or nothing once it has ended.
+async fn next(stream: &mut BodyDataStream) -> Option<String> {
+    let mut sent = String::new();
+    while !sent.contains("\nid: ") {
+        let chunk = tokio::time::timeout(WAIT, stream.next()).await;
+        let chunk = chunk.expect("neither sent anything nor ended")?.unwrap();
+        sent.push_str(std::str::from_utf8(&chunk).unwrap());
+    }
+    Some(sent)
+}
+
+/// The dashboard as `session` opens it.
+async fn page(router: &Router, session: &str) -> String {
+    let request = signed_in("GET", "/dashboard", session, false, None);
+    send(router, request, WAIT).await.1
+}
+
+/// Has the badge of `mcp` asked for already, and answered with what this is
+/// sent.
+async fn hold(s: &AppState, sub: &str, mcp: &str) -> oneshot::Sender<Verified> {
+    let stored = s.store.get_credentials_with_meta(sub, mcp).await.unwrap();
+    let (answer, answered) = oneshot::channel();
+    let saved = Saved {
+        sub: sub.into(),
+        mcp: mcp.into(),
+        at: stored.map(|(_, meta)| meta.updated_at),
+    };
+    let verdicts = &s.questions.verdicts;
+    verdicts.ask(saved, true, || async { answered.await.unwrap() });
+    answer
+}
+
+/// A backend that never answers.
+async fn silent() -> String {
+    serve(Router::new().route("/graphql", post(std::future::pending::<()>))).await
+}
+
+#[tokio::test]
+async fn an_answer_is_sent_as_its_badge_alone() {
+    let Some(database_url) = database() else {
+        return;
+    };
+    let s = state(&database_url, registry(6, &silent().await)).await;
+    let session = s.store.create_session("alone", "pat", 600).await.unwrap();
+    let mut held = Vec::new();
+    for mcp in &s.config.mcps {
+        connect(&s, "alone", &mcp.id).await;
+        held.push(hold(&s, "alone", &mcp.id).await);
+    }
+    let router = super::routes().with_state(s);
+    assert_eq!(
+        page(&router, &session).await.matches("Checking…").count(),
+        6
+    );
+
+    let mut stream = follow(&router, &session, "")
+        .await
+        .into_body()
+        .into_data_stream();
+    next(&mut stream).await.expect("the page");
+    held.remove(3).send(Verified::Yes).unwrap();
+    let sent = next(&mut stream).await.expect("the badge");
+    assert!(sent.contains("Connected"), "{sent}");
+    assert_eq!(sent.matches(" id=\"").count(), 1, "{sent}");
+    assert!(sent.contains(r#" id="badge-mcp-3""#), "{sent}");
+}
+
+/// Nothing is left to say on a page whose questions are answered, so it is
+/// neither followed nor asked for again.
+#[tokio::test]
+async fn a_page_is_followed_until_its_answers_are_here() {
+    let Some(database_url) = database() else {
+        return;
+    };
+    let mut mcps = registry(2, &silent().await);
+    for mcp in &mut mcps {
+        mcp.fields.retain(|field| field.options_query.is_none());
+    }
+    let s = state(&database_url, mcps).await;
+    let session = s.store.create_session("until", "pat", 600).await.unwrap();
+    let mut held = Vec::new();
+    for mcp in &s.config.mcps {
+        connect(&s, "until", &mcp.id).await;
+        held.push(hold(&s, "until", &mcp.id).await);
+    }
+    let router = super::routes().with_state(s);
+    let mut stream = follow(&router, &session, "")
+        .await
+        .into_body()
+        .into_data_stream();
+    next(&mut stream).await.expect("the page");
+    for answer in held {
+        answer.send(Verified::Rejected).unwrap();
+        let sent = next(&mut stream).await.expect("the badge");
+        assert!(sent.contains("Credentials rejected"), "{sent}");
+    }
+    assert_eq!(next(&mut stream).await, None);
+
+    let settled = page(&router, &session).await;
+    assert_eq!(settled.matches("Credentials rejected").count(), 2);
+    assert!(!settled.contains("data-live"), "{settled}");
+}
+
+/// A page that is open asks a backend that fails once, however often it
+/// connects again, and one that is opened asks again.
+#[tokio::test]
+async fn a_failure_is_asked_again_only_by_a_page_that_is_opened() {
+    let Some(database_url) = database() else {
+        return;
+    };
+    let asked = Arc::new(AtomicUsize::new(0));
+    let times = asked.clone();
+    let fails = post(move || async move {
+        times.fetch_add(1, Ordering::SeqCst);
+        StatusCode::BAD_GATEWAY
+    });
+    let graphql = serve(Router::new().route("/graphql", fails)).await;
+    let s = state(&database_url, registry(1, &graphql)).await;
+    connect(&s, "fails", "mcp-0").await;
+    let session = s.store.create_session("fails", "pat", 600).await.unwrap();
+    let router = super::routes().with_state(s);
+    for opened in 1..=2 {
+        page(&router, &session).await;
+        for _ in 0..3 {
+            let answer = follow(&router, &session, "").await;
+            let sent = axum::body::to_bytes(answer.into_body(), usize::MAX);
+            let sent = tokio::time::timeout(WAIT, sent).await.expect("it ends");
+            let sent = String::from_utf8(sent.unwrap().to_vec()).unwrap();
+            assert!(
+                sent.contains("Configured") && sent.contains("502"),
+                "{sent}"
+            );
+        }
+        // Its badge, and its setting's choices.
+        assert_eq!(asked.load(Ordering::SeqCst), 2 * opened);
+    }
+}
+
+/// Each replica keeps its own answers, so the one a page's stream reaches asks
+/// for those that the one it was loaded from has.
+#[tokio::test]
+async fn a_page_followed_on_another_replica_comes_right() {
+    let Some(database_url) = database() else {
+        return;
+    };
+    let mcps = registry(1, &backend("home").await);
+    let one = state(&database_url, mcps.clone()).await;
+    let other = state(&database_url, mcps).await;
+    connect(&one, "replicas", "mcp-0").await;
+    let session = one
+        .store
+        .create_session("replicas", "pat", 600)
+        .await
+        .unwrap();
+    let (one, other) = (
+        super::routes().with_state(one),
+        super::routes().with_state(other),
+    );
+    page(&one, &session).await;
+    let answer = follow(&other, &session, "").await;
+    let sent = axum::body::to_bytes(answer.into_body(), usize::MAX);
+    let sent = tokio::time::timeout(WAIT, sent).await.expect("it ends");
+    let sent = String::from_utf8(sent.unwrap().to_vec()).unwrap();
+    assert!(sent.contains("Checking…"), "{sent}");
+    assert!(
+        sent.contains("Connected") && sent.contains("account default"),
+        "{sent}"
+    );
+}
+
+/// What was asked for with a session is not sent once that has ended.
+#[tokio::test]
+async fn a_page_whose_session_has_ended_is_sent_no_answer() {
+    let Some(database_url) = database() else {
+        return;
+    };
+    let s = state(&database_url, registry(1, &silent().await)).await;
+    connect(&s, "leaves", "mcp-0").await;
+    let session = s.store.create_session("leaves", "pat", 600).await.unwrap();
+    let held = hold(&s, "leaves", "mcp-0").await;
+    let router = super::routes().with_state(s.clone());
+    let mut stream = follow(&router, &session, "")
+        .await
+        .into_body()
+        .into_data_stream();
+    next(&mut stream).await.expect("the page");
+    s.store.delete_session(&session).await.unwrap();
+    held.send(Verified::Yes).unwrap();
+    let rest = stream.map(|sent| String::from_utf8(sent.unwrap().to_vec()).unwrap());
+    let rest = tokio::time::timeout(WAIT, rest.collect::<String>()).await;
+    let rest = rest.expect("the stream ends");
+    assert!(!rest.contains("Connected"), "{rest}");
+}
+
+/// Saving leads to the page, where what was saved is a question of its own.
+#[tokio::test]
+async fn what_is_saved_is_asked_about_anew() {
+    let Some(database_url) = database() else {
+        return;
+    };
+    let s = state(&database_url, registry(1, &backend("home").await)).await;
+    connect(&s, "saves", "mcp-0").await;
+    let session = s.store.create_session("saves", "pat", 600).await.unwrap();
+    let router = super::routes().with_state(s.clone());
+    let act = async |address: &str, body: &str| {
+        let request = signed_in("POST", address, &session, true, Some(body.into()));
+        send(&router, request, WAIT).await.1
+    };
+
+    let refused = act("/dashboard/mcp-0/credentials", "username=&password=").await;
+    assert!(refused.contains("Username cannot be empty"), "{refused}");
+    let saved = act(
+        "/dashboard/mcp-0/credentials",
+        "username=sam&password=hunter2",
+    )
+    .await;
+    assert!(
+        saved.contains("to /dashboard") && saved.contains("Saved"),
+        "{saved}"
+    );
+    assert!(!saved.contains("hunter2"), "{saved}");
+    let after = page(&router, &session).await;
+    assert!(
+        after.contains("Checking…") && !after.contains("hunter2"),
+        "{after}"
+    );
+
+    let gone = act("/dashboard/mcp-0/disconnect", "").await;
+    assert!(
+        gone.contains("to /dashboard") && gone.contains("Disconnected"),
+        "{gone}"
+    );
+    assert!(page(&router, &session).await.contains("Not configured"));
+}
+
 /// What opening the dashboard costs, and then each answer of a backend's,
 /// apart from asking it.
 ///
@@ -69,44 +322,31 @@ async fn what_the_dashboard_costs() {
     let Some(database_url) = database() else {
         return;
     };
-    let s = state(&database_url, registry(6, &backend("home").await)).await;
+    let s = state(&database_url, registry(6, &silent().await)).await;
     let session = s.store.create_session("costs", "pat", 600).await.unwrap();
     let router = super::routes().with_state(s.clone());
-    let regions: Vec<String> = (0..6)
-        .flat_map(|n| {
-            [
-                format!("/dashboard/mcp-{n}/status"),
-                format!("/dashboard/mcp-{n}/settings/calendar"),
-            ]
-        })
-        .collect();
     let (mut pages, mut answers) = (Vec::new(), Vec::new());
     let (mut page_size, mut answer_size) = (0, 0);
     for _ in 0..TIMES {
         for mcp in &s.config.mcps {
             connect(&s, "costs", &mcp.id).await;
         }
-        let request = signed_in("GET", "/dashboard", &session, false, None);
+        let held = hold(&s, "costs", "mcp-3").await;
         let began = Instant::now();
-        let (_, page) = send(&router, request, WAIT).await;
+        page_size = page(&router, &session).await.len();
         pages.push(began.elapsed());
-        page_size = page.len();
-        for region in &regions {
-            let ask = || signed_in("GET", region, &session, true, None);
-            send(&router, ask(), WAIT).await;
-            let began = Instant::now();
-            let (_, answer) = send(&router, ask(), WAIT).await;
-            answers.push(began.elapsed());
-            answer_size += answer.len();
-        }
+        let mut stream = follow(&router, &session, "")
+            .await
+            .into_body()
+            .into_data_stream();
+        next(&mut stream).await.expect("the page");
+        let began = Instant::now();
+        held.send(Verified::Yes).unwrap();
+        answer_size = next(&mut stream).await.expect("the badge").len();
+        answers.push(began.elapsed());
     }
-    let answer_size = answer_size / answers.len();
     println!("the page: {page_size} B in {:?}", median(pages));
-    println!(
-        "each of {} answers: {answer_size} B in {:?}",
-        regions.len(),
-        median(answers)
-    );
+    println!("an answer: {answer_size} B in {:?}", median(answers));
 }
 
 fn median(mut times: Vec<Duration>) -> Duration {

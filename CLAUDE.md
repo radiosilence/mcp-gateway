@@ -30,7 +30,7 @@ The Pulumi component is checked separately: `npm ci && npm run check` in `deploy
 
 ## Web UI
 
-`ARCHITECTURE.md` describes the web UI: one route table in `web::routes`, a module and template directory per page named as the UI names it, markup only from templates and koan-kit-web components, ids only on regions the server sends again (listed there), and the escaping guard every new page, region or field joins.
+`ARCHITECTURE.md` describes the web UI: one route table in `web::routes`, a module and template directory per page named as the UI names it, markup only from templates and koan-kit-web components, a part for what a backend's answer changes while the page is open, ids only where something can differ (listed there), and the escaping guard every new page or field joins.
 
 ## CI/CD
 

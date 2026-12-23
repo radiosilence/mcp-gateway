@@ -1,11 +1,12 @@
-//! Every page, whole and in place, every region a page loads, and every
-//! action's answer, drawn with markup-shaped text in every field the person,
-//! the registry or a backend controls: the login, an MCP's name, a field's
-//! label and hint, a stored value, a setting's choices, a backend's error and
-//! its refusal of a sync. Each answer must carry that text escaped exactly
-//! once, and no markup of the templates' or the kit's own may come out
-//! escaped: that is a fragment spliced in as text, which shows a page of raw
-//! HTML.
+//! Every page, whole, in place and followed, drawn with markup-shaped text in
+//! every field the person, the registry or a backend controls: the login, an
+//! MCP's name, a field's label and hint, a stored value, a setting's choices, a
+//! backend's error. Each answer must carry that text escaped exactly once, and
+//! no markup of the templates' or the kit's own may come out escaped: that is a
+//! fragment spliced in as text, which shows a page of raw HTML.
+//!
+//! An action draws nothing. What it says is words, which the page only ever
+//! sets as text.
 //!
 //! It runs against a real Postgres, named by `TEST_DATABASE_URL`, and a fake
 //! backend it serves itself. CI provides the database; without one it is
@@ -109,20 +110,12 @@ async fn every_answer_escapes_what_others_control_exactly_once() {
             true,
         );
     }
-    for region in [
-        "/dashboard/hostile/status",
-        "/dashboard/hostile/settings/calendar",
-        "/dashboard/hostile/settings/broken",
-    ] {
-        let request = signed_in("GET", region, &session, true, None);
-        let (status, answer) = send(&router, request, WAIT).await;
-        check(
-            region,
-            status,
-            &answer,
-            region != "/dashboard/hostile/status",
-        );
-    }
+    // The page as it is followed, and the parts of it that the answers settle.
+    let mut request = signed_in("GET", "/dashboard", &session, true, None);
+    let seen = "another".parse().unwrap();
+    request.headers_mut().insert("last-event-id", seen);
+    let (status, answer) = send(&router, request, WAIT).await;
+    check("/dashboard followed", status, &answer, true);
     // The dashboard again, now that the backend's answers stand and are drawn
     // by the page itself.
     let request = signed_in("GET", "/dashboard", &session, false, None);
@@ -142,6 +135,9 @@ async fn every_answer_escapes_what_others_control_exactly_once() {
         }
     }
 
+    found.extend(repeated);
+    assert!(found.is_empty(), "{}", found.join("\n"));
+
     let hostile = url::form_urlencoded::byte_serialize(HOSTILE.as_bytes()).collect::<String>();
     for (action, body) in [
         (
@@ -157,9 +153,7 @@ async fn every_answer_escapes_what_others_control_exactly_once() {
     ] {
         let request = signed_in("POST", action, &session, true, Some(body));
         let (status, answer) = send(&router, request, WAIT).await;
-        check(action, status, &answer, true);
+        assert!(status.is_success(), "{action}: {status} {answer}");
+        assert!(!answer.contains("elements"), "{action} draws: {answer}");
     }
-
-    found.extend(repeated);
-    assert!(found.is_empty(), "{}", found.join("\n"));
 }

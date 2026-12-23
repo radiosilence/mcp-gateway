@@ -1,5 +1,5 @@
 <div class="mt-3">
-  {%- filter kit::wrap(kit::Disclosure::new("Add to Claude (desktop, web, mobile)")) %}
+  {%- filter kit::wrap(kit::Disclosure::new("Add to Claude (desktop, web, mobile)").id(self.claude_id())) %}
   {{
       kit::CopyField::new("Connector URL", url, "Copy")
           .copied("Copied")
@@ -9,7 +9,7 @@
           .id(self.url_id())
   }}
   {%- endfilter %}
-  {%- filter kit::wrap(kit::Disclosure::new("Add to Claude Code")) %}
+  {%- filter kit::wrap(kit::Disclosure::new("Add to Claude Code").id(self.claude_code_id())) %}
   {{
       kit::CopyField::new("Claude Code command", command, "Copy")
           .copied("Copied")

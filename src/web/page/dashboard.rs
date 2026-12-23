@@ -2,24 +2,31 @@
 //! enters its credentials and finds how to add it to Claude.
 //!
 //! The page is drawn from the gateway's own database alone. What only a
-//! backend knows (whether the credentials work, a setting's choices) is a
-//! region the page loads once it is up, so a slow backend cannot hold the
-//! page.
+//! backend knows (whether the credentials work, a setting's choices) is asked
+//! for as the page is loaded, and the panel it is on follows the answer, so a
+//! slow backend cannot hold the page. A panel whose answers are here follows
+//! nothing, so a page with nothing left to learn has no stream open.
 
-use askama_datastar::Html;
-use askamastar::{Address as _, Page, get, post, view};
-use axum::extract::State;
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use askamastar::{Address as _, Live, Page, Part as _, get, post, view};
+use axum::extract::{FromRequestParts, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Response, Result};
 use koan_kit_web as kit;
 
 use super::sign_in::SignIn;
-use crate::auth::extract::PageSession;
+use crate::auth::extract::page_session;
 use crate::config::Mcp;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
-use crate::store::TokenMeta;
-use crate::web::{Draw, assets};
+use crate::store::{CredentialSet, Session, TokenMeta};
+use crate::web::asked::Saved;
+use crate::web::assets;
+use panel::Panel;
 
 pub(in crate::web) mod badge;
 pub(in crate::web) mod panel;
@@ -31,7 +38,7 @@ pub(in crate::web) struct Dashboard {}
 #[view("dashboard/page.html")]
 pub(in crate::web) struct DashboardView {
     login: String,
-    panels: Vec<Html>,
+    panels: Vec<Live<Panel>>,
 }
 
 impl DashboardView {
@@ -41,27 +48,97 @@ impl DashboardView {
 }
 
 impl Page for Dashboard {
-    type Cx = (State<AppState>, PageSession);
+    type Cx = Reader;
     type View = DashboardView;
 
-    async fn load(
-        &self,
-        (State(s), PageSession(session)): &Self::Cx,
-    ) -> axum::response::Result<DashboardView> {
-        let mut stored = s
-            .store
-            .credentials_for(&session.sub, &s.config.mcps)
-            .await
-            .map_err(AppError::from)?;
-        let panels = s
-            .config
-            .mcps
-            .iter()
-            .map(|m| panel::Panel::of(s, &session.sub, m, stored.remove(&m.id)).draw())
-            .collect();
+    async fn load(&self, cx: &Reader) -> Result<DashboardView> {
+        let session = cx.session().await?;
+        let mcps = &cx.state.config.mcps;
+        let stored = cx.state.store.credentials_for(&session.sub, mcps).await;
+        let mut stored = stored.map_err(AppError::from)?;
+        let mut panels = Vec::with_capacity(mcps.len());
+        for mcp in mcps {
+            let stored = stored.remove(&mcp.id);
+            let saved = saved(&session, mcp, stored.as_ref());
+            badge::ask(cx, mcp, &saved, stored.as_ref());
+            setting::ask(cx, mcp, &saved, stored.as_ref());
+            cx.read().insert(mcp.id.clone(), stored);
+            // `live` follows an answer from before it reads the panel, so one
+            // that lands in between is not missed.
+            panels.push(Panel::live(saved, cx).await?);
+        }
+        // A panel that is on the page as it should be has left its own.
+        cx.read().clear();
         Ok(DashboardView {
-            login: session.login.clone(),
+            login: session.login,
             panels,
+        })
+    }
+}
+
+/// What somebody has stored for an MCP.
+type Stored = (CredentialSet, TokenMeta);
+
+fn saved(session: &Session, mcp: &Mcp, stored: Option<&Stored>) -> Saved {
+    Saved {
+        sub: session.sub.clone(),
+        mcp: mcp.id.clone(),
+        at: stored.map(|(_, meta)| meta.updated_at),
+    }
+}
+
+/// Who reads the dashboard.
+#[derive(Clone)]
+pub(in crate::web) struct Reader {
+    state: AppState,
+    headers: HeaderMap,
+    /// What the page has read for its panels in one query, by MCP. Each takes
+    /// its own as the page is loaded and reads it by itself from then on, so no
+    /// credentials are held for as long as the page is open.
+    read: Arc<Mutex<HashMap<String, Option<Stored>>>>,
+}
+
+impl Reader {
+    async fn session(&self) -> Result<Session> {
+        page_session(&self.state, &self.headers).await
+    }
+
+    /// Whether they are opening the page, and not following one they have open.
+    fn opens(&self) -> bool {
+        !self.headers.contains_key("last-event-id")
+    }
+
+    fn read(&self) -> MutexGuard<'_, HashMap<String, Option<Stored>>> {
+        self.read.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What is stored for `mcp`, `as_saved`. Not found if that has changed: the
+    /// page is loaded in the panel's place then, and asks about what there is
+    /// now.
+    async fn stored(&self, mcp: &Mcp, as_saved: &Saved) -> Result<Option<Stored>> {
+        let read = self.read().remove(&mcp.id);
+        if let Some(stored) = read {
+            return Ok(stored);
+        }
+        let session = self.session().await?;
+        let store = &self.state.store;
+        let stored = store.get_credentials_with_meta(&session.sub, &mcp.id).await;
+        let stored = stored.map_err(AppError::from)?;
+        match saved(&session, mcp, stored.as_ref()) == *as_saved {
+            true => Ok(stored),
+            false => Err(AppError::NotFound.into()),
+        }
+    }
+}
+
+impl FromRequestParts<AppState> for Reader {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Infallible> {
+        Ok(Self {
+            state: state.clone(),
+            headers: parts.headers.clone(),
+            read: Arc::default(),
         })
     }
 }
@@ -90,12 +167,6 @@ pub(in crate::web) async fn sign_out(
 
 fn mcp<'a>(s: &'a AppState, id: &str) -> AppResult<&'a Mcp> {
     s.config.mcp(id).ok_or(AppError::NotFound)
-}
-
-/// What a backend's answer about stored credentials depends on: when they
-/// were last saved, or that there are none.
-fn stamp(stored: Option<&TokenMeta>) -> i128 {
-    stored.map_or(0, |meta| meta.updated_at.unix_timestamp_nanos())
 }
 
 #[cfg(test)]

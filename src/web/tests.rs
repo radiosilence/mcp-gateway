@@ -345,8 +345,9 @@ async fn a_page_whose_session_has_ended_is_sent_no_answer() {
     assert!(!rest.contains("Connected"), "{rest}");
 }
 
-/// Saving leads to the page, where what was saved is a question of its own and
-/// its form another, whose fields the browser does not take for the last one's.
+/// Saving leads to the page, where what was saved is a question of its own. Its
+/// form is the one it was, and one that askamastar sends: that keeps what is
+/// being typed in it in another window, and empties it in this one.
 #[tokio::test]
 async fn what_is_saved_is_asked_about_anew() {
     let Some(database_url) = database() else {
@@ -362,7 +363,7 @@ async fn what_is_saved_is_asked_about_anew() {
     };
     let form = |page: &str| {
         let at = page.find(r#"id="credentials-mcp-0"#).expect("the form");
-        page[at..].split('"').nth(1).unwrap().to_string()
+        page[at..].split('>').next().unwrap().to_string()
     };
     let before = form(&page(&router, &session).await);
 
@@ -379,7 +380,8 @@ async fn what_is_saved_is_asked_about_anew() {
     );
     assert!(!saved.contains("hunter2"), "{saved}");
     let after = page(&router, &session).await;
-    assert_ne!(form(&after), before);
+    assert_eq!(form(&after), before);
+    assert!(before.contains("document.body.send"), "{before}");
     assert!(
         after.contains("Checking…") && !after.contains("hunter2"),
         "{after}"

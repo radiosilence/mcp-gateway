@@ -188,7 +188,7 @@ so those are where something can differ:
 Each kind has its own prefix, and `.`, which no MCP or field id may hold, parts
 an MCP from a field, so no two ids can meet. Tests check that every state drawn
 carries its id, and the guard that no id appears twice on the dashboard. A field
-the kit draws takes an id of its own (`credentials-<id>.<saved>.<field>`,
+the kit draws takes an id of its own (`credentials-<id>.<field>`,
 `setting-<id>.<field>-field`), since the kit builds its label's and note's ids
 from it, and the same form repeats once per MCP. A disclosure has one so that it
 stays as the person left it when the page is loaded for an action elsewhere on

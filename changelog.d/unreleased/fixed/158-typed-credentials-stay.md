@@ -1,0 +1,1 @@
+- **What is typed in the credentials form stays while they are saved in another window.** The form was replaced by the saved one and folded away, with what had been typed in it. It stays as it is now, and whoever saves last has it their way. After saving, "Edit credentials" stays open too, with its password field empty.

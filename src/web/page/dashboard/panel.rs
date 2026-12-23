@@ -117,19 +117,20 @@ impl Connector {
 struct Credentials {
     mcp: String,
     inputs: Vec<Input>,
-    /// When they were last saved, in Unix milliseconds.
-    saved: Option<i64>,
+    /// Whether any are stored, so that these edit them.
+    saved: bool,
 }
 
 impl Credentials {
-    /// The form's id, which its fields' ids are built on: the same form is on
-    /// the page once per MCP. Once saved it is another form, so that nothing
-    /// typed in the last is left in its fields, a secret least of all.
+    /// The form's id: the same form is on the page once per MCP. It stays as
+    /// the credentials are saved, so what is being typed here outlasts a save
+    /// in another window.
     fn id(&self) -> String {
-        match self.saved {
-            Some(saved) => format!("credentials-{}.{saved}", self.mcp),
-            None => format!("credentials-{}", self.mcp),
-        }
+        format!("credentials-{}", self.mcp)
+    }
+
+    fn field_id(&self, name: &str) -> String {
+        format!("{}.{name}", self.id())
     }
 
     /// The id of what it is folded into once there is something to edit.
@@ -143,8 +144,8 @@ impl Credentials {
 
     fn submit(&self) -> &'static str {
         match self.saved {
-            Some(_) => "Save",
-            None => "Connect",
+            true => "Save",
+            false => "Connect",
         }
     }
 }
@@ -237,7 +238,7 @@ impl Panel {
         let form = || Credentials {
             mcp: mcp.id.clone(),
             inputs: fields.map(|f| Input::of(f, values)).collect(),
-            saved: updated_ms,
+            saved: updated_ms.is_some(),
         };
         let connection = match (mcp.no_auth, updated_ms) {
             (true, _) => Connection::Open {

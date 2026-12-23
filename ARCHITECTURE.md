@@ -145,9 +145,10 @@ question on every replica without anything being told to forget.
 An action changes something and answers with as little as it can:
 
 - Saving the credential form and disconnecting lead to the page, which is loaded
-  for it, and say what was done. askamastar resets a form whose answer leads
-  somewhere, so no secret stays in it. A complaint (a required field left empty)
-  is an error with why, so the form keeps what the person typed.
+  for it, and say what was done. The form of what has been saved since has
+  another id: a field that keeps its own keeps what was typed in it, a secret
+  included. A complaint (a required field left empty) is an error with why, so
+  the form keeps what the person typed.
 - Changing a setting only says how it went: the select already shows the choice.
 - Disconnecting is asked first in the page's one `kit::Confirm`, which closes
   once the answer is there, and says inside it why it failed.
@@ -183,7 +184,7 @@ so those are where something can differ:
 Each kind has its own prefix, and `.`, which no MCP or field id may hold, parts
 an MCP from a field, so no two ids can meet. Tests check that every state drawn
 carries its id, and the guard that no id appears twice on the dashboard. A field
-the kit draws takes an id of its own (`credentials-<id>.<field>`,
+the kit draws takes an id of its own (`credentials-<id>.<saved>.<field>`,
 `setting-<id>.<field>-field`), since the kit builds its label's and note's ids
 from it, and the same form repeats once per MCP. A disclosure has one so that it
 stays as the person left it when the page is loaded for an action elsewhere on

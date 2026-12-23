@@ -270,7 +270,8 @@ async fn a_page_whose_session_has_ended_is_sent_no_answer() {
     assert!(!rest.contains("Connected"), "{rest}");
 }
 
-/// Saving leads to the page, where what was saved is a question of its own.
+/// Saving leads to the page, where what was saved is a question of its own and
+/// its form another, whose fields the browser does not take for the last one's.
 #[tokio::test]
 async fn what_is_saved_is_asked_about_anew() {
     let Some(database_url) = database() else {
@@ -284,6 +285,11 @@ async fn what_is_saved_is_asked_about_anew() {
         let request = signed_in("POST", address, &session, true, Some(body.into()));
         send(&router, request, WAIT).await.1
     };
+    let form = |page: &str| {
+        let at = page.find(r#"id="credentials-mcp-0"#).expect("the form");
+        page[at..].split('"').nth(1).unwrap().to_string()
+    };
+    let before = form(&page(&router, &session).await);
 
     let refused = act("/dashboard/mcp-0/credentials", "username=&password=").await;
     assert!(refused.contains("Username cannot be empty"), "{refused}");
@@ -298,6 +304,7 @@ async fn what_is_saved_is_asked_about_anew() {
     );
     assert!(!saved.contains("hunter2"), "{saved}");
     let after = page(&router, &session).await;
+    assert_ne!(form(&after), before);
     assert!(
         after.contains("Checking…") && !after.contains("hunter2"),
         "{after}"

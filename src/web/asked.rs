@@ -31,9 +31,12 @@ use crate::backend::verify::Verified;
 pub struct Questions {
     /// Whether a backend accepts the stored credentials, for the badge.
     pub(super) verdicts: Arc<Asked<Saved, Verified>>,
-    /// The choices for a field that is a setting, or why the backend gave none.
-    pub(super) choices: Arc<Asked<(Saved, String), Result<Vec<Choice>, String>>>,
+    /// The choices for a field that is a setting.
+    pub(super) choices: Arc<Asked<(Saved, String), Choices>>,
 }
+
+/// A setting's choices, or why the backend gave none.
+type Choices = Result<Vec<Choice>, String>;
 
 /// What `sub` has stored for `mcp`, as it was saved at a moment, if anything is.
 #[derive(Clone, PartialEq, Eq, Hash)]

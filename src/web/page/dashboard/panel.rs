@@ -113,15 +113,18 @@ struct Credentials {
 
 impl Credentials {
     /// The form's id, which its fields' ids are built on: the same form is on
-    /// the page once per MCP.
+    /// the page once per MCP. Once saved it is another form, so that nothing
+    /// typed in the last is left in its fields, a secret least of all.
     fn id(&self) -> String {
-        format!("credentials-{}", self.mcp)
+        match self.saved {
+            Some(saved) => format!("credentials-{}.{saved}", self.mcp),
+            None => format!("credentials-{}", self.mcp),
+        }
     }
 
     /// The id of what it is folded into once there is something to edit.
-    /// Another once that is saved, so that it is folded again.
     fn edit_id(&self) -> String {
-        format!("edit-{}.{}", self.mcp, self.saved.unwrap_or_default())
+        format!("edit-{}", self.id())
     }
 
     fn save(&self) -> Action {

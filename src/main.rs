@@ -23,8 +23,10 @@ use std::time::Duration;
 
 use anyhow::Result;
 use askama_datastar::{Csp, SecurityHeaders};
+use askamastar::RouterExt as _;
 use axum::Router;
 use axum::routing::{any, get};
+use futures_util::FutureExt as _;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
@@ -109,9 +111,10 @@ async fn main() -> Result<()> {
         }
     });
 
+    let stopping = shutdown_signal().shared();
     let app = Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .merge(web::routes())
+        .merge(web::routes().open_until(stopping.clone()))
         .route(
             "/.well-known/oauth-protected-resource",
             get(well_known::protected_resource),
@@ -131,27 +134,21 @@ async fn main() -> Result<()> {
 
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
     tracing::info!("listening on http://{bind_addr}");
-    let (stopping_tx, stopping) = tokio::sync::oneshot::channel();
     let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(async move {
-        shutdown_signal().await;
-        let _ = stopping_tx.send(());
-    })
+    .with_graceful_shutdown(stopping.clone())
     .into_future();
-    tokio::pin!(server);
 
-    // An open SSE stream never finishes, so draining every connection would
-    // wait out the orchestrator's grace period. Requests get a few seconds,
-    // then returning drops the runtime and cancels what is left.
+    // A backend's stream that the proxy relays never finishes, so draining
+    // every connection would wait out the orchestrator's grace period. Requests
+    // get a few seconds, then returning drops the runtime and cancels what is
+    // left. The pages end their own.
     tokio::select! {
-        result = &mut server => result?,
-        _ = async {
-            if stopping.await.is_err() {
-                std::future::pending::<()>().await;
-            }
+        result = server => result?,
+        () = async {
+            stopping.await;
             tokio::time::sleep(Duration::from_secs(5)).await;
         } => tracing::info!("connections still open after the drain period; exiting"),
     }

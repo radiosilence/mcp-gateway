@@ -139,9 +139,8 @@ dependencies = [
 
 [[package]]
 name = "askamastar"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5823bb50bf48af3bec0511e728dc019f050c3efb492dc51535fceae90af5cf34"
+version = "0.2.1"
+source = "git+https://github.com/radiosilence/askamastar?rev=7ac8552#7ac8552e9366bc15d732e7e691b8a3196f5bc8be"
 dependencies = [
  "askama",
  "askama_datastar",
@@ -150,18 +149,21 @@ dependencies = [
  "foldhash",
  "form_urlencoded",
  "futures-util",
+ "getrandom 0.4.4",
+ "http-body",
  "memchr",
  "percent-encoding",
  "serde",
  "serde_html_form",
+ "smallvec",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
 name = "askamastar-macros"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4d41d8950e34b1f0354f32f0cbf2312f8df8caf5528f7f49240478d83f64f4f1"
+version = "0.2.1"
+source = "git+https://github.com/radiosilence/askamastar?rev=7ac8552#7ac8552e9366bc15d732e7e691b8a3196f5bc8be"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -625,7 +627,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1252,9 +1254,8 @@ dependencies = [
 
 [[package]]
 name = "koan-kit-web"
-version = "0.24.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ace2498fe3eda8bed58739d8f0e8675f0cd6cb9e589c2142ae0ee803eeb2ba61"
+version = "0.28.0"
+source = "git+https://github.com/radiosilence/koan?rev=55655a32c#55655a32cc84f4fdc5d01f4953e379f8c0df8d7e"
 dependencies = [
  "askama",
  "askama_datastar",
@@ -1689,7 +1690,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1927,7 +1928,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

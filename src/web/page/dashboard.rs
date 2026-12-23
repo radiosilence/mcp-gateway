@@ -103,12 +103,6 @@ impl Reader {
         page_session(&self.state, &self.headers).await
     }
 
-    /// Whether the page itself was asked for. One that is open already asks for
-    /// its stream alone.
-    fn opens(&self) -> bool {
-        !self.headers.contains_key("last-event-id")
-    }
-
     fn read(&self) -> MutexGuard<'_, HashMap<String, Option<Stored>>> {
         self.read.lock().unwrap_or_else(PoisonError::into_inner)
     }

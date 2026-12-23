@@ -27,7 +27,7 @@ async fn a_question_in_flight_is_asked_once_and_its_answer_remembered() {
     let times = Arc::new(AtomicUsize::new(0));
     let ask = || {
         let times = times.clone();
-        asked.ask("k", true, || async move {
+        asked.ask("k", || async move {
             times.fetch_add(1, Ordering::SeqCst);
             7
         });
@@ -42,32 +42,27 @@ async fn a_question_in_flight_is_asked_once_and_its_answer_remembered() {
 }
 
 #[tokio::test]
-async fn a_lapsed_answer_is_asked_again_by_a_page_that_opens_alone() {
+async fn a_lapsed_answer_is_asked_again() {
     let asked = asked(Duration::from_millis(10));
-    asked.ask("k", true, || async { 1 });
+    asked.ask("k", || async { 1 });
     assert_eq!(landed(&asked, "k").await, 1);
     tokio::time::sleep(Duration::from_millis(12)).await;
-    asked.ask("k", false, || async { 2 });
-    assert_eq!(asked.answer(&"k"), Some(1));
-    asked.ask("k", true, || async { 2 });
+    asked.ask("k", || async { 2 });
     assert_eq!(landed(&asked, "k").await, 2);
 }
 
 #[tokio::test]
 async fn a_question_that_panicked_is_a_failure() {
     let asked = asked(LONG);
-    asked.ask("k", true, || async { panic!("the backend client broke") });
+    asked.ask("k", || async { panic!("the backend client broke") });
     assert_eq!(landed(&asked, "k").await, 0);
 }
 
-/// Else a page that is open would ask for as long as the backend fails.
 #[tokio::test]
-async fn a_failure_stands_for_a_page_that_is_open_and_not_for_one_that_opens() {
+async fn a_failure_is_asked_about_again() {
     let asked = asked(LONG);
-    asked.ask("k", true, || async { 0 });
+    asked.ask("k", || async { 0 });
     assert_eq!(landed(&asked, "k").await, 0);
-    asked.ask("k", false, || async { 5 });
-    assert_eq!(asked.answer(&"k"), Some(0));
-    asked.ask("k", true, || async { 5 });
+    asked.ask("k", || async { 5 });
     assert_eq!(landed(&asked, "k").await, 5);
 }

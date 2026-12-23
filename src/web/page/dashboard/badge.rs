@@ -88,7 +88,7 @@ pub(super) fn ask(cx: &Reader, mcp: &Mcp, saved: &Saved, stored: Option<&Stored>
         return 0;
     }
     let verdicts = &cx.state.questions.verdicts;
-    verdicts.ask(saved.clone(), cx.opens(), || {
+    verdicts.ask(saved.clone(), || {
         let values = stored.map(|(values, _)| values.clone());
         let (state, mcp) = (cx.state.clone(), mcp.clone());
         async move { verify(&state, &mcp, values.as_ref()).await }

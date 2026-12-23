@@ -128,11 +128,10 @@ question, which asks once however many pages want the answer at the same
 moment, on a task of its own so a page that is closed does not cancel it, and
 remembers the answer for a minute.
 
-That minute is for a page that is opened or reloaded, which asks about a failure
-(a timeout, a backend that could not say) again at once. A page that is open
-keeps the answers it has shown, however old, for up to an hour: its stream
-connects again by itself, which would otherwise ask every backend for as long as
-somebody left the page open.
+A page that is loaded asks about a failure (a timeout, a backend that could not
+say) again at once. One that has all of its answers is told that nothing on it
+changes any more, so it is not loaded again and keeps them, however old, for as
+long as somebody leaves it open.
 
 Each replica remembers its own answers, so N replicas ask a question up to N
 times a minute, and a refusal (a no-auth MCP's "backend signed out") can stand

@@ -3,8 +3,9 @@
 //! pages want its answer at the same moment, and the answer is remembered
 //! for a while, so reloading the page, or a second tab opening it, does not
 //! ask the backend again. A failure (a backend that timed out or could not
-//! say) is asked about again by every page that is opened. A page that is open
-//! already keeps the answers it has shown, however old.
+//! say) is asked about again by every page that is loaded. A page that has all
+//! of its answers follows nothing, so it is not loaded again and keeps them,
+//! however old.
 //!
 //! Each replica keeps its own answers, so with N replicas a question may be
 //! asked up to N times a minute.
@@ -47,7 +48,7 @@ pub(super) struct Saved {
     pub at: Option<OffsetDateTime>,
 }
 
-/// How long an answer stands for a page that is opened.
+/// How long an answer stands for a page that is loaded.
 const KEEP: Duration = Duration::from_secs(60);
 /// How long one is remembered for the pages that are open.
 const FORGET: Duration = Duration::from_secs(60 * 60);
@@ -81,11 +82,11 @@ pub(super) struct Asked<K, V> {
     known: Mutex<HashMap<K, Known<V>>>,
     /// How many times one was asked.
     askings: AtomicU64,
-    /// How long an answer stands for a page that is opened.
+    /// How long an answer stands for a page that is loaded.
     keep: Duration,
     /// The answer to a question that panicked as it was asked.
     broken: V,
-    /// Whether an answer is definite, and so stands for a page that is opened.
+    /// Whether an answer is definite, and so stands for a page that is loaded.
     definite: fn(&V) -> bool,
 }
 
@@ -109,12 +110,12 @@ where
     }
 
     /// Has `key` answered by `work`, unless it is being asked or its answer
-    /// stands: for a page that `opens` a definite one, for a while, and for one
-    /// that is open any. The work runs on a task of its own, so nobody waits for
-    /// it here and whoever leaves does not cancel it for the others.
+    /// stands, as a definite one does for a while. The work runs on a task of
+    /// its own, so nobody waits for it here and whoever leaves does not cancel
+    /// it for the others.
     ///
     /// Returns which asking the answer is of. A later one is a higher number.
-    pub(super) fn ask<F>(self: &Arc<Self>, key: K, opens: bool, work: impl FnOnce() -> F) -> u64
+    pub(super) fn ask<F>(self: &Arc<Self>, key: K, work: impl FnOnce() -> F) -> u64
     where
         F: Future<Output = V> + Send + 'static,
     {
@@ -124,9 +125,7 @@ where
             if let Some(Known { asking, answer }) = known.get(&key)
                 && match answer {
                     Answer::Awaited(_) => true,
-                    Answer::Here(at, answer) => {
-                        !opens || at.elapsed() < self.keep && (self.definite)(answer)
-                    }
+                    Answer::Here(at, answer) => at.elapsed() < self.keep && (self.definite)(answer),
                 }
             {
                 return *asking;

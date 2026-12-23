@@ -104,7 +104,7 @@ async fn hold(s: &AppState, sub: &str, mcp: &str) -> oneshot::Sender<Verified> {
         at: stored.map(|(_, meta)| meta.updated_at),
     };
     let verdicts = &s.questions.verdicts;
-    verdicts.ask(saved, true, || async { answered.await.unwrap() });
+    verdicts.ask(saved, || async { answered.await.unwrap() });
     answer
 }
 
@@ -179,8 +179,9 @@ async fn a_page_is_followed_until_its_answers_are_here() {
     assert!(!settled.contains("data-live"), "{settled}");
 }
 
-/// A page that is open asks a backend that fails once, however often it
-/// connects again, and one that is opened asks again.
+/// Every page that is opened asks a backend that failed again. One that has its
+/// answers is told that it is over, or it would connect again and ask for as long
+/// as the backend fails.
 #[tokio::test]
 async fn a_failure_is_asked_again_only_by_a_page_that_is_opened() {
     let Some(database_url) = database() else {
@@ -198,17 +199,15 @@ async fn a_failure_is_asked_again_only_by_a_page_that_is_opened() {
     let session = s.store.create_session("fails", "pat", 600).await.unwrap();
     let router = super::routes().with_state(s);
     for opened in 1..=2 {
-        page(&router, &session).await;
-        for _ in 0..3 {
-            let answer = follow(&router, &session, "").await;
-            let sent = axum::body::to_bytes(answer.into_body(), usize::MAX);
-            let sent = tokio::time::timeout(WAIT, sent).await.expect("it ends");
-            let sent = String::from_utf8(sent.unwrap().to_vec()).unwrap();
-            assert!(
-                sent.contains("Configured") && sent.contains("502"),
-                "{sent}"
-            );
-        }
+        let answer = follow(&router, &session, "").await;
+        let sent = axum::body::to_bytes(answer.into_body(), usize::MAX);
+        let sent = tokio::time::timeout(WAIT, sent).await.expect("it ends");
+        let sent = String::from_utf8(sent.unwrap().to_vec()).unwrap();
+        assert!(
+            sent.contains("Configured") && sent.contains("502"),
+            "{sent}"
+        );
+        assert!(sent.contains("event: datastar-over"), "{sent}");
         // Its badge, and its setting's choices.
         assert_eq!(asked.load(Ordering::SeqCst), 2 * opened);
     }

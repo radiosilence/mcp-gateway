@@ -107,7 +107,7 @@ pub(super) fn ask(cx: &Reader, mcp: &Mcp, saved: &Saved, stored: Option<&Stored>
     };
     let ask = |(field, query): (&CredentialField, &str)| {
         let question = (saved.clone(), field.id.clone());
-        cx.state.questions.choices.ask(question, cx.opens(), || {
+        cx.state.questions.choices.ask(question, || {
             let (state, mcp) = (cx.state.clone(), mcp.clone());
             let (values, query) = (values.clone(), query.to_string());
             async move {

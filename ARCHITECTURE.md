@@ -103,14 +103,15 @@ is an askamastar part that follows the answers it waits for:
 
 | Part | Key | Follows | Reads |
 |---|---|---|---|
-| `Panel` | the MCP, and when its credentials were last saved | the badge's answer, and each setting's | the credentials stored for it: with all the others' as the page is loaded, by itself as an answer lands |
+| `Panel` | the MCP, when its credentials were last saved, and which asking its answers are of | the badge's answer, and each setting's | the credentials stored for it: with all the others' as the page is loaded, by itself as an answer lands |
 
 An answer has its panel read and drawn, and the badge or the setting that
 differs is sent. So a slow backend holds neither the page nor the rest of the
 dashboard.
 
 An answer lands once, so a panel whose answers are here follows nothing, and a
-page of such panels has no stream open. Before scripts have loaded, or without
+page of such panels has no stream open. A question that is asked again makes
+another panel by its key, which is followed anew. Before scripts have loaded, or without
 them, the page shows what was known as it was drawn, "Checking…" for the rest.
 
 The page and each panel look the session up as they are loaded, so an answer
@@ -127,10 +128,11 @@ question, which asks once however many pages want the answer at the same
 moment, on a task of its own so a page that is closed does not cancel it, and
 remembers the answer for a minute.
 
-A failure (a timeout, a backend that could not say) stands for that minute only
-for a page that is open, whose stream connects again: a page that is opened, or
-reloaded, asks again. Without the difference an open page would ask a backend
-that fails for as long as it did.
+That minute is for a page that is opened or reloaded, which asks about a failure
+(a timeout, a backend that could not say) again at once. A page that is open
+keeps the answers it has shown, however old, for up to an hour: its stream
+connects again by itself, which would otherwise ask every backend for as long as
+somebody left the page open.
 
 Each replica remembers its own answers, so N replicas ask a question up to N
 times a minute, and a refusal (a no-auth MCP's "backend signed out") can stand
@@ -138,7 +140,9 @@ for up to a minute after the backend recovers. A stream may reach another
 replica than the page did. That one loads the page and asks for itself, so the
 page is right there, and later. The key names everything the answer depends on,
 the time the credentials were last saved included, so saving them is a new
-question on every replica without anything being told to forget.
+question on every replica without anything being told to forget. A setting is
+saved beside them and leaves that time alone (`store::Saving`), since neither
+answer depends on it.
 
 ### Actions
 
@@ -149,7 +153,8 @@ An action changes something and answers with as little as it can:
   another id: a field that keeps its own keeps what was typed in it, a secret
   included. A complaint (a required field left empty) is an error with why, so
   the form keeps what the person typed.
-- Changing a setting only says how it went: the select already shows the choice.
+- Changing a setting only says how it went: the select already shows the choice,
+  and nothing else on the panel differs for it.
 - Disconnecting is asked first in the page's one `kit::Confirm`, which closes
   once the answer is there, and says inside it why it failed.
 
@@ -179,7 +184,7 @@ so those are where something can differ:
 | Where | Ids |
 |---|---|
 | Layout | `main`, `kept`, and the kit's `flash` |
-| Dashboard | each MCP's panel `panel-<id>` (`Panel::id_of`), its badge `badge-<id>` (`Badge::id_of`), each setting `setting-<id>.<field>` (`Setting::id_of`) |
+| Dashboard | each MCP's panel `panel-<id>` (`Panel::id_of`), its badge `badge-<id>` (`Badge::id_of`), each setting `setting-<id>.<field>` (`Setting::id_of`), how to add it to a client `add-<id>.<client>` (`Connector::folded_id`) |
 
 Each kind has its own prefix, and `.`, which no MCP or field id may hold, parts
 an MCP from a field, so no two ids can meet. Tests check that every state drawn

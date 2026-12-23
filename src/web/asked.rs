@@ -3,8 +3,8 @@
 //! pages want its answer at the same moment, and the answer is remembered
 //! for a while, so reloading the page, or a second tab opening it, does not
 //! ask the backend again. A failure (a backend that timed out or could not
-//! say) is remembered only for the pages that are open: one that is opened
-//! asks again.
+//! say) is asked about again by every page that is opened. A page that is open
+//! already keeps the answers it has shown, however old.
 //!
 //! Each replica keeps its own answers, so with N replicas a question may be
 //! asked up to N times a minute.
@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::hash::Hash;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -46,7 +47,10 @@ pub(super) struct Saved {
     pub at: Option<OffsetDateTime>,
 }
 
+/// How long an answer stands for a page that is opened.
 const KEEP: Duration = Duration::from_secs(60);
+/// How long one is remembered for the pages that are open.
+const FORGET: Duration = Duration::from_secs(60 * 60);
 
 impl Default for Questions {
     fn default() -> Self {
@@ -58,18 +62,26 @@ impl Default for Questions {
     }
 }
 
-/// What is known of one question: in flight, or answered at a moment.
-enum Known<V> {
+/// What is known of one question.
+struct Known<V> {
+    /// Which asking of this kind of question it was.
+    asking: u64,
+    answer: Answer<V>,
+}
+
+enum Answer<V> {
     /// Whoever asks holds the other end, and lets go of it once the answer is
     /// here.
-    Asking(watch::Receiver<()>),
-    Answered(Instant, V),
+    Awaited(watch::Receiver<()>),
+    Here(Instant, V),
 }
 
 /// The questions of one kind.
 pub(super) struct Asked<K, V> {
     known: Mutex<HashMap<K, Known<V>>>,
-    /// How long an answer stands before the question is asked again.
+    /// How many times one was asked.
+    askings: AtomicU64,
+    /// How long an answer stands for a page that is opened.
     keep: Duration,
     /// The answer to a question that panicked as it was asked.
     broken: V,
@@ -85,6 +97,7 @@ where
     pub(super) fn new(keep: Duration, broken: V, definite: fn(&V) -> bool) -> Arc<Self> {
         Arc::new(Self {
             known: Mutex::default(),
+            askings: AtomicU64::new(0),
             keep,
             broken,
             definite,
@@ -96,61 +109,69 @@ where
     }
 
     /// Has `key` answered by `work`, unless it is being asked or its answer
-    /// stands. A failure stands too, unless this is for a page that `opens`.
-    /// The work runs on a task of its own, so nobody waits for it here and
-    /// whoever leaves does not cancel it for the others.
-    pub(super) fn ask<F>(self: &Arc<Self>, key: K, opens: bool, work: impl FnOnce() -> F)
+    /// stands: for a page that `opens` a definite one, for a while, and for one
+    /// that is open any. The work runs on a task of its own, so nobody waits for
+    /// it here and whoever leaves does not cancel it for the others.
+    ///
+    /// Returns which asking the answer is of. A later one is a higher number.
+    pub(super) fn ask<F>(self: &Arc<Self>, key: K, opens: bool, work: impl FnOnce() -> F) -> u64
     where
         F: Future<Output = V> + Send + 'static,
     {
-        let (asking, landed) = watch::channel(());
-        {
+        let (told, landed) = watch::channel(());
+        let asking = {
             let mut known = self.known();
-            let stands = known.get(&key).is_some_and(|known| match known {
-                Known::Asking(_) => true,
-                Known::Answered(at, answer) => {
-                    at.elapsed() < self.keep && (!opens || (self.definite)(answer))
+            if let Some(Known { asking, answer }) = known.get(&key)
+                && match answer {
+                    Answer::Awaited(_) => true,
+                    Answer::Here(at, answer) => {
+                        !opens || at.elapsed() < self.keep && (self.definite)(answer)
+                    }
                 }
-            });
-            if stands {
-                return;
+            {
+                return *asking;
             }
-            known.insert(key.clone(), Known::Asking(landed));
-        }
+            let asking = self.askings.fetch_add(1, Ordering::Relaxed) + 1;
+            let answer = Answer::Awaited(landed);
+            known.insert(key.clone(), Known { asking, answer });
+            asking
+        };
         let work = tokio::spawn(work());
         let asked = self.clone();
         tokio::spawn(async move {
             let answer = work.await.unwrap_or_else(|_| asked.broken.clone());
-            asked.settle(key, answer);
-            drop(asking);
+            asked.settle(key, asking, answer);
+            drop(told);
         });
+        asking
     }
 
     /// The answer to `key`, once it is here.
     pub(super) fn answer(&self, key: &K) -> Option<V> {
-        match self.known().get(key)? {
-            Known::Asking(_) => None,
-            Known::Answered(_, answer) => Some(answer.clone()),
+        match &self.known().get(key)?.answer {
+            Answer::Awaited(_) => None,
+            Answer::Here(_, answer) => Some(answer.clone()),
         }
     }
 
     /// Says so once as the answer to `key` lands, and nothing if it is here.
     pub(super) fn landing(&self, key: &K) -> Changes {
-        let mut landed = match self.known().get(key) {
-            Some(Known::Asking(landed)) => landed.clone(),
-            _ => return Changes::default(),
+        let known = self.known();
+        let Some(Answer::Awaited(landed)) = known.get(key).map(|known| &known.answer) else {
+            return Changes::default();
         };
+        let mut landed = landed.clone();
         stream::once(async move { drop(landed.changed().await) }).into()
     }
 
-    fn settle(&self, key: K, answer: V) {
+    fn settle(&self, key: K, asking: u64, answer: V) {
         let mut known = self.known();
-        known.retain(|_, known| match known {
-            Known::Asking(_) => true,
-            // A page that found it standing is yet to read it.
-            Known::Answered(at, _) => at.elapsed() < self.keep * 2,
+        known.retain(|_, known| match &known.answer {
+            Answer::Awaited(_) => true,
+            Answer::Here(at, _) => at.elapsed() < FORGET,
         });
-        known.insert(key, Known::Answered(Instant::now(), answer));
+        let answer = Answer::Here(Instant::now(), answer);
+        known.insert(key, Known { asking, answer });
     }
 }
 

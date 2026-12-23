@@ -17,7 +17,7 @@ use crate::backend::sync::sync;
 use crate::config::{CredentialField, Mcp};
 use crate::error::AppError;
 use crate::state::AppState;
-use crate::store::CredentialSet;
+use crate::store::{CredentialSet, Saving};
 use crate::web::asked::Saved;
 
 /// Where the credential form saves. What it holds is the registry's to say, so
@@ -32,11 +32,15 @@ pub(in crate::web) struct Disconnect {
     mcp: String,
 }
 
+/// Whose panel it is, by what is saved, and the sum of which asking each of its
+/// answers is of. What is asked again is then followed anew.
+type Key = (Saved, u64);
+
 #[view("dashboard/panel.html")]
 pub(super) struct Panel {
     mcp: String,
     name: String,
-    saved: Saved,
+    key: Key,
     badge: Badge,
     connection: Connection,
 }
@@ -65,7 +69,7 @@ enum Connection {
 /// How to add the MCP to Claude: its connector URL, and the command that adds
 /// it to Claude Code.
 #[view("dashboard/connector.html")]
-struct Connector {
+pub(super) struct Connector {
     mcp: String,
     url: String,
     command: String,
@@ -93,11 +97,17 @@ impl Connector {
     }
 
     fn claude_id(&self) -> String {
-        format!("claude-{}", self.mcp)
+        Self::folded_id(&self.mcp, "claude")
     }
 
     fn claude_code_id(&self) -> String {
-        format!("claude-code-{}", self.mcp)
+        Self::folded_id(&self.mcp, "claude-code")
+    }
+
+    /// The id of what says how to add `mcp` to `client`. `.` parts the two, as
+    /// it does in a setting's.
+    pub(super) fn folded_id(mcp: &str, client: &str) -> String {
+        format!("add-{mcp}.{client}")
     }
 }
 
@@ -215,9 +225,10 @@ impl Panel {
 
     /// One MCP as the page shows it, from what is stored for it and what its
     /// backend has said of that.
-    fn of(cx: &Reader, mcp: &Mcp, saved: Saved, stored: Option<&Stored>) -> Self {
+    fn of(cx: &Reader, mcp: &Mcp, key: Key, stored: Option<&Stored>) -> Self {
+        let (saved, _) = &key;
         let values = stored.map(|(values, _)| values);
-        let settings = || Setting::all(cx, mcp, &saved, values);
+        let settings = || Setting::all(cx, mcp, saved, values);
         let connector = || Connector::of(&cx.state, mcp);
         let updated_ms = saved
             .at
@@ -247,9 +258,9 @@ impl Panel {
         Self {
             mcp: mcp.id.clone(),
             name: mcp.name.clone(),
-            badge: Badge::of(cx, mcp, &saved),
+            badge: Badge::of(cx, mcp, saved),
             connection,
-            saved,
+            key,
         }
     }
 
@@ -272,20 +283,20 @@ impl Panel {
 /// A panel follows the answers it waits for, each of which lands once. What is
 /// on it besides changes by the person's own action, which leads to the page.
 impl Part for Panel {
-    type Key = Saved;
+    type Key = Key;
     type Cx = Reader;
 
-    fn key(&self) -> Saved {
-        self.saved.clone()
+    fn key(&self) -> Key {
+        self.key.clone()
     }
 
-    async fn load(saved: Saved, cx: &Reader) -> Result<Self> {
-        let mcp = super::mcp(&cx.state, &saved.mcp)?;
-        let stored = cx.stored(mcp, &saved).await?;
-        Ok(Self::of(cx, mcp, saved, stored.as_ref()))
+    async fn load(key: Key, cx: &Reader) -> Result<Self> {
+        let mcp = super::mcp(&cx.state, &key.0.mcp)?;
+        let stored = cx.stored(mcp, &key.0).await?;
+        Ok(Self::of(cx, mcp, key, stored.as_ref()))
     }
 
-    fn changes(saved: Saved, cx: &Reader) -> Changes {
+    fn changes((saved, _): Key, cx: &Reader) -> Changes {
         let verdict = cx.state.questions.verdicts.landing(&saved);
         match cx.state.config.mcp(&saved.mcp) {
             Some(mcp) => verdict.or(setting::landing(cx, mcp, &saved)),
@@ -309,7 +320,7 @@ pub(in crate::web) async fn save(
     let mcp = super::mcp(&s, &mcp)?;
     let saved = s
         .store
-        .update_credentials(&session.sub, &mcp.id, |stored| {
+        .update_credentials(&session.sub, &mcp.id, Saving::Credentials, |stored| {
             let mut values = CredentialSet::new();
             for field in &mcp.fields {
                 let submitted = form.get(&field.id).map(String::as_str);

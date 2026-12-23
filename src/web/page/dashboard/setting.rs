@@ -15,7 +15,7 @@ use crate::backend::sync::sync;
 use crate::config::{CredentialField, Mcp};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
-use crate::store::CredentialSet;
+use crate::store::{CredentialSet, Saving};
 use crate::web::asked::Saved;
 
 /// Where a change to one is saved.
@@ -100,12 +100,12 @@ fn settings(mcp: &Mcp) -> impl Iterator<Item = (&CredentialField, &str)> {
 }
 
 /// Asks the backend for the choices of each setting, once there are
-/// credentials to ask with.
-pub(super) fn ask(cx: &Reader, mcp: &Mcp, saved: &Saved, stored: Option<&Stored>) {
+/// credentials to ask with. Returns the sum of which asking each is.
+pub(super) fn ask(cx: &Reader, mcp: &Mcp, saved: &Saved, stored: Option<&Stored>) -> u64 {
     let Some((values, _)) = stored else {
-        return;
+        return 0;
     };
-    for (field, query) in settings(mcp) {
+    let ask = |(field, query): (&CredentialField, &str)| {
         let question = (saved.clone(), field.id.clone());
         cx.state.questions.choices.ask(question, cx.opens(), || {
             let (state, mcp) = (cx.state.clone(), mcp.clone());
@@ -114,8 +114,9 @@ pub(super) fn ask(cx: &Reader, mcp: &Mcp, saved: &Saved, stored: Option<&Stored>
                 let choices = choices::fetch(&state, &mcp, &values, &query).await;
                 choices.map_err(|e| e.to_string())
             }
-        });
-    }
+        })
+    };
+    settings(mcp).map(ask).sum()
 }
 
 /// Says so as the choices of each setting land.
@@ -180,14 +181,16 @@ pub(in crate::web) async fn save(
         let complaint = format!("{} contains characters that can't be sent", field.label);
         return Err(AppError::BadRequest(complaint).into());
     }
-    let saved = s.store.update_credentials(&session.sub, &mcp.id, |stored| {
-        let mut values = stored.cloned().ok_or("Connect the account first")?;
-        match value.is_empty() {
-            true => values.remove(&field.id),
-            false => values.insert(field.id.clone(), value.to_string()),
-        };
-        Ok::<_, &str>(values)
-    });
+    let saved = s
+        .store
+        .update_credentials(&session.sub, &mcp.id, Saving::Setting, |stored| {
+            let mut values = stored.cloned().ok_or("Connect the account first")?;
+            match value.is_empty() {
+                true => values.remove(&field.id),
+                false => values.insert(field.id.clone(), value.to_string()),
+            };
+            Ok::<_, &str>(values)
+        });
     let saved = saved.await.map_err(AppError::from)?;
     let (stored, values) = saved.map_err(|complaint| AppError::BadRequest(complaint.into()))?;
     if let Some(refused) = sync(&s, mcp, &values, stored.as_ref()).await {

@@ -82,17 +82,17 @@ impl BadgeState {
 }
 
 /// Asks whether the backend accepts what is `stored`, if there is anything to
-/// ask.
-pub(super) fn ask(cx: &Reader, mcp: &Mcp, saved: &Saved, stored: Option<&Stored>) {
+/// ask. Returns which asking it is, or nought.
+pub(super) fn ask(cx: &Reader, mcp: &Mcp, saved: &Saved, stored: Option<&Stored>) -> u64 {
     if mcp.verify.is_none() || !(mcp.no_auth || stored.is_some()) {
-        return;
+        return 0;
     }
     let verdicts = &cx.state.questions.verdicts;
     verdicts.ask(saved.clone(), cx.opens(), || {
         let values = stored.map(|(values, _)| values.clone());
         let (state, mcp) = (cx.state.clone(), mcp.clone());
         async move { verify(&state, &mcp, values.as_ref()).await }
-    });
+    })
 }
 
 #[cfg(test)]

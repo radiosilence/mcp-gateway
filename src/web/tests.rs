@@ -21,7 +21,7 @@ use crate::auth::cookie::SESSION_COOKIE;
 use crate::backend::verify::Verified;
 use crate::config::Mcp;
 use crate::state::AppState;
-use crate::store::CredentialSet;
+use crate::store::{CredentialSet, Saving};
 
 /// Whoever sits down next finds neither the session nor the page it was used on.
 #[tokio::test]
@@ -246,6 +246,82 @@ async fn a_page_followed_on_another_replica_comes_right() {
     );
 }
 
+/// A setting is saved beside the credentials, so what was asked with those is
+/// not asked again, and their form is the one that somebody may be typing in.
+#[tokio::test]
+async fn a_setting_that_is_saved_leaves_its_panel_as_it_was() {
+    let Some(database_url) = database() else {
+        return;
+    };
+    let s = state(&database_url, registry(1, &backend("home").await)).await;
+    connect(&s, "chooses", "mcp-0").await;
+    let session = s.store.create_session("chooses", "pat", 600).await.unwrap();
+    let router = super::routes().with_state(s);
+    let followed = follow(&router, &session, "").await.into_body();
+    let followed = axum::body::to_bytes(followed, usize::MAX);
+    let followed = tokio::time::timeout(WAIT, followed).await;
+    followed.expect("the answers land").unwrap();
+    let form = |page: &str| {
+        let at = page.find(r#"id="credentials-mcp-0"#).expect("the form");
+        page[at..].split('"').nth(1).unwrap().to_string()
+    };
+    let before = page(&router, &session).await;
+    assert!(before.contains("Connected"), "{before}");
+    let choose = "/dashboard/mcp-0/settings/calendar";
+    let request = signed_in("POST", choose, &session, true, Some("value=plain".into()));
+    let (status, said) = send(&router, request, WAIT).await;
+    assert!(
+        status.is_success() && said.contains("Calendar saved"),
+        "{said}"
+    );
+    let after = page(&router, &session).await;
+    assert!(!after.contains("Checking…"), "{after}");
+    assert_eq!(form(&after), form(&before));
+}
+
+/// Another page that opens asks about a failure again. One that is open and is
+/// loaded whole meanwhile is told of what comes of it.
+#[tokio::test]
+async fn what_is_asked_again_is_followed_anew() {
+    let Some(database_url) = database() else {
+        return;
+    };
+    let mut mcps = registry(2, &silent().await);
+    for mcp in &mut mcps {
+        mcp.fields.retain(|field| field.options_query.is_none());
+    }
+    let s = state(&database_url, mcps).await;
+    let session = s.store.create_session("again", "pat", 600).await.unwrap();
+    for mcp in &s.config.mcps {
+        connect(&s, "again", &mcp.id).await;
+    }
+    let first = hold(&s, "again", "mcp-0").await;
+    let fails = hold(&s, "again", "mcp-1").await;
+    let router = super::routes().with_state(s.clone());
+    let mut stream = follow(&router, &session, "")
+        .await
+        .into_body()
+        .into_data_stream();
+    next(&mut stream).await.expect("the page");
+    fails.send(Verified::Unknown).unwrap();
+    let sent = next(&mut stream).await.expect("the failure");
+    assert!(sent.contains("Configured"), "{sent}");
+
+    let again = hold(&s, "again", "mcp-1").await;
+    connect(&s, "again", "mcp-0").await;
+    let anew = hold(&s, "again", "mcp-0").await;
+    first.send(Verified::Yes).unwrap();
+    let sent = next(&mut stream).await.expect("the page, whole");
+    assert!(sent.contains("Checking…"), "{sent}");
+    again.send(Verified::Yes).unwrap();
+    let sent = next(&mut stream).await.expect("what came of it");
+    assert!(
+        sent.contains("badge-mcp-1") && sent.contains("Connected"),
+        "{sent}"
+    );
+    drop(anew);
+}
+
 /// What was asked for with a session is not sent once that has ended.
 #[tokio::test]
 async fn a_page_whose_session_has_ended_is_sent_no_answer() {
@@ -385,7 +461,9 @@ async fn connect(s: &AppState, sub: &str, mcp: &str) {
     let values = ["username", "password"].map(|f| (f.to_string(), "secret".to_string()));
     let stored = s
         .store
-        .update_credentials(sub, mcp, |_| Ok::<_, ()>(CredentialSet::from(values)))
+        .update_credentials(sub, mcp, Saving::Credentials, |_| {
+            Ok::<_, ()>(CredentialSet::from(values))
+        })
         .await;
     stored.unwrap().unwrap();
 }

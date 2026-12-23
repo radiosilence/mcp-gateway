@@ -11,11 +11,13 @@ fn asked(keep: Duration) -> Arc<Asked<&'static str, u32>> {
 
 /// The answer to `key`, once it has landed.
 async fn landed(asked: &Asked<&'static str, u32>, key: &'static str) -> u32 {
-    let mut landed = match asked.known().get(key) {
-        Some(Known::Asking(landed)) => landed.clone(),
-        _ => return asked.answer(&key).unwrap(),
+    let awaited = match asked.known().get(key).map(|known| &known.answer) {
+        Some(Answer::Awaited(landed)) => Some(landed.clone()),
+        _ => None,
     };
-    drop(landed.changed().await);
+    if let Some(mut landed) = awaited {
+        drop(landed.changed().await);
+    }
     asked.answer(&key).unwrap()
 }
 
@@ -40,12 +42,14 @@ async fn a_question_in_flight_is_asked_once_and_its_answer_remembered() {
 }
 
 #[tokio::test]
-async fn a_lapsed_answer_is_asked_again() {
+async fn a_lapsed_answer_is_asked_again_by_a_page_that_opens_alone() {
     let asked = asked(Duration::from_millis(10));
     asked.ask("k", true, || async { 1 });
     assert_eq!(landed(&asked, "k").await, 1);
     tokio::time::sleep(Duration::from_millis(12)).await;
     asked.ask("k", false, || async { 2 });
+    assert_eq!(asked.answer(&"k"), Some(1));
+    asked.ask("k", true, || async { 2 });
     assert_eq!(landed(&asked, "k").await, 2);
 }
 

@@ -18,7 +18,7 @@ use serde_json::json;
 
 use super::fixture::{WAIT, backend, database, signed_in, state};
 use crate::config::Mcp;
-use crate::store::CredentialSet;
+use crate::store::{CredentialSet, Saving};
 
 /// Text shaped like markup, with every character escaping changes.
 const HOSTILE: &str = r#"<em>hostile "q" & 'x'</em>"#;
@@ -62,7 +62,7 @@ async fn every_answer_escapes_what_others_control_exactly_once() {
     let session = s.store.create_session(&sub, HOSTILE, 600).await.unwrap();
     let mcp = s.config.mcp("hostile").unwrap().clone();
     s.store
-        .update_credentials(&sub, &mcp.id, |_| {
+        .update_credentials(&sub, &mcp.id, Saving::Credentials, |_| {
             Ok::<_, ()>(CredentialSet::from(
                 ["username", "password", "calendar"].map(|f| (f.to_string(), HOSTILE.to_string())),
             ))

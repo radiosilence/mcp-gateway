@@ -60,12 +60,12 @@ impl Page for Dashboard {
         for mcp in mcps {
             let stored = stored.remove(&mcp.id);
             let saved = saved(&session, mcp, stored.as_ref());
-            badge::ask(cx, mcp, &saved, stored.as_ref());
-            setting::ask(cx, mcp, &saved, stored.as_ref());
+            let asking = badge::ask(cx, mcp, &saved, stored.as_ref())
+                + setting::ask(cx, mcp, &saved, stored.as_ref());
             cx.read().insert(mcp.id.clone(), stored);
             // `live` follows an answer from before it reads the panel, so one
             // that lands in between is not missed.
-            panels.push(Panel::live(saved, cx).await?);
+            panels.push(Panel::live((saved, asking), cx).await?);
         }
         // A panel that is on the page as it should be has left its own.
         cx.read().clear();
@@ -103,7 +103,8 @@ impl Reader {
         page_session(&self.state, &self.headers).await
     }
 
-    /// Whether they are opening the page, and not following one they have open.
+    /// Whether the page itself was asked for. One that is open already asks for
+    /// its stream alone.
     fn opens(&self) -> bool {
         !self.headers.contains_key("last-event-id")
     }
@@ -192,6 +193,7 @@ mod tests {
             "cal-status",
             "cal-setting",
             "cal-setting-x",
+            "code-cal",
             "x",
             "cal_x",
         ];
@@ -199,6 +201,9 @@ mod tests {
         for mcp in ids {
             assert!(all.insert(panel::Panel::id_of(mcp)));
             assert!(all.insert(badge::Badge::id_of(mcp)));
+            for client in ["claude", "claude-code"] {
+                assert!(all.insert(panel::Connector::folded_id(mcp, client)));
+            }
             for field in ids {
                 assert!(
                     all.insert(setting::Setting::id_of(mcp, field)),

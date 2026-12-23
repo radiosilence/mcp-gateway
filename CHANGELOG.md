@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.22.0
+
+### Changed
+
+- **The dashboard is told of a backend's answers as they come.** Each badge and each setting asked for itself as the page started. They now arrive over the page's one stream, each by itself, and a page with nothing left to learn has none open. A failure is asked about again when the page is opened or reloaded. Choosing a setting leaves the time at which the credentials were updated as it was.
+- **A gateway that stops ends its open pages at once.** They wait for the next one and stay as they are meanwhile.
+
 ## 0.21.0
 
 ### Changed

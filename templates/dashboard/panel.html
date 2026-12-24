@@ -17,7 +17,11 @@
       {%- if !settings.is_empty() %}
         <div class="mt-4 grid gap-4">{% for s in settings %}{{ s }}{% endfor %}</div>
       {%- endif %}
-      {%- filter kit::wrap(kit::Disclosure::new("Edit credentials").id(form.edit_id()).class("mt-6")) %}
+      {%-
+          filter kit::wrap(
+              kit::Disclosure::new("Edit credentials").id(form.edit_id()).class("mt-6"),
+          )
+      %}
   {{ form }}
   {%- endfilter %}
       <div class="mt-4">{{

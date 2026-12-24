@@ -1,5 +1,9 @@
 <div class="mt-3">
-  {%- filter kit::wrap(kit::Disclosure::new("Add to Claude (desktop, web, mobile)").id(self.claude_id())) %}
+  {%-
+      filter kit::wrap(
+          kit::Disclosure::new("Add to Claude (desktop, web, mobile)").id(self.claude_id()),
+      )
+  %}
   {{
       kit::CopyField::new("Connector URL", url, "Copy")
           .copied("Copied")

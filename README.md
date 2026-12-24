@@ -90,11 +90,17 @@ cp .env.example .env
 # http://localhost:8080/auth/callback), fill OIDC_CLIENT_ID / OIDC_CLIENT_SECRET
 # and point AUTH_URL at it; set a real TOKEN_ENC_KEY:
 #   openssl rand -base64 32
-docker compose up --build
+mise run dev
 ```
 
 You can exercise the whole browser flow (login, set token, test connection) at
 `http://localhost:8080` directly — no HTTPS needed for a local browser.
+
+`mise run dev` runs Postgres, Hydra and the backends in Docker and the gateway
+outside it, through [`sdo dev`](https://github.com/radiosilence/sando), which
+compiles the stylesheet and the gateway again when a file changes and shows the
+result in the open pages. `mise run up` runs the gateway's image as well, from the
+binary in `dist/<amd64|arm64>/`, and `mise run down` stops either.
 
 The page loads nothing from the internet: the stylesheet, Datastar and the font are
 embedded in the binary. Each is served under an address carrying a hash of its

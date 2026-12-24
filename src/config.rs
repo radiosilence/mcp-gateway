@@ -150,7 +150,8 @@ impl Config {
         };
 
         Ok(Self {
-            bind_addr: env_or("BIND_ADDR", "0.0.0.0:8080"),
+            // `sdo dev` says where to listen, behind its proxy.
+            bind_addr: env_or("SANDO_ADDR", &env_or("BIND_ADDR", "0.0.0.0:8080")),
             public_url: env("PUBLIC_URL")?,
             database_url: env("DATABASE_URL")?,
             token_enc_key,

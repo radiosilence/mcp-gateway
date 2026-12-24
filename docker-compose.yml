@@ -18,7 +18,7 @@ services:
       - ./deploy/local/initdb.sql:/docker-entrypoint-initdb.d/initdb.sql:ro
       - pgdata:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U mcpgw -d mcp_gateway"]
       interval: 3s
@@ -200,7 +200,7 @@ services:
         condition: service_started
 
   # A backend MCP: fastmail-cli in HTTP mode. The gateway proxies /fastmail here
-  # and injects X-Fastmail-Token. Internal only — no host port.
+  # and injects X-Fastmail-Token. On this machine alone.
   #
   # The published image: the CLI repos build their own multi-arch images, so
   # building them again here was a second definition of the same thing.
@@ -215,20 +215,20 @@ services:
     image: ghcr.io/radiosilence/fastmail-cli:main
     pull_policy: always
     command: ["mcp", "--http", "0.0.0.0:8080"]
-    expose:
-      - "8080"
+    ports:
+      - "127.0.0.1:9101:8080" # for `mise run dev`
 
   # A backend MCP: caldav-cli in HTTP mode, serving GraphQL alongside so the
   # dashboard can list an account's calendars. The gateway proxies /caldav here
   # and injects X-CalDAV-Username/-Password/-Url/-Calendar — CalDAV needs
   # several values rather than one bearer token, hence `fields` in the registry.
-  # Internal only — no host port.
+  # On this machine alone.
   caldav-mcp:
     image: ghcr.io/radiosilence/caldav-cli:main
     pull_policy: always
     command: ["mcp", "--http", "0.0.0.0:8080", "--graphql"]
-    expose:
-      - "8080"
+    ports:
+      - "127.0.0.1:9102:8080" # for `mise run dev`
 
   # The English folk archive, read-only. No credentials: mainlynorfolk.info is
   # a public website, so this is the registry's first `"no_auth": true` entry —
@@ -239,8 +239,8 @@ services:
     image: ghcr.io/radiosilence/mainlynorfolk-mcp:main
     pull_policy: always
     command: ["--http", "0.0.0.0:8080", "--graphql"]
-    expose:
-      - "8080"
+    ports:
+      - "127.0.0.1:9103:8080" # for `mise run dev`
 
   # TfL takes no key to work — anonymous callers get 50 requests/minute of the
   # same data — so it comes up usable and the key field only raises the limit.
@@ -248,8 +248,8 @@ services:
     image: ghcr.io/radiosilence/tfl-cli:main
     pull_policy: always
     command: ["mcp", "--http", "0.0.0.0:8080", "--graphql"]
-    expose:
-      - "8080"
+    ports:
+      - "127.0.0.1:9104:8080" # for `mise run dev`
 
   # Opt-in tunnel for Claude-connector testing. Don't run this directly — use
   # `mise run tunnel`, which provisions the tunnel + DNS, writes

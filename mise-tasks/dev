@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Run the gateway on http://localhost:8080, showing each change in the open page, and what it needs in Docker"
-#MISE tools={"github:radiosilence/sando"="0.6.0"}
+#MISE tools={"github:radiosilence/sando"="0.6.1"}
 #
 # Postgres, Hydra and the backend MCPs come from docker-compose.yml, and stay
 # up afterwards (`mise run down` stops them). The registry is the one that file

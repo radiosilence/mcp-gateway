@@ -1,0 +1,1 @@
+- **`mise run dev` shows each change in the open page.** It runs the gateway under `sdo dev`, with Postgres, Hydra and the backends in Docker. `POSTGRES_PORT` moves Postgres when something else has 5432.

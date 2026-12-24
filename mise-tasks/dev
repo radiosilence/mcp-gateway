@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+#MISE description="Run the gateway on http://localhost:8080, showing each change in the open page, and what it needs in Docker"
+#MISE tools={"github:radiosilence/sando"="0.6.0"}
+#
+# Postgres, Hydra and the backend MCPs come from docker-compose.yml, and stay
+# up afterwards (`mise run down` stops them). The registry is the one that file
+# gives its own gateway, with each backend at the port it has on this machine.
+set -euo pipefail
+[ -f .env ] || cp .env.example .env
+docker compose up --detach --wait postgres hydra fastmail-mcp caldav-mcp folk-mcp tfl-mcp
+set -a
+# shellcheck source=/dev/null
+. ./.env
+set +a
+# Compose writes a dollar as two.
+MCP_REGISTRY=$(docker compose config --format json | jq -r '.services.gateway.environment.MCP_REGISTRY' | sed \
+    -e 's/\$\$/$/g' \
+    -e 's#http://fastmail-mcp:8080#http://127.0.0.1:9101#' \
+    -e 's#http://caldav-mcp:8080#http://127.0.0.1:9102#' \
+    -e 's#http://folk-mcp:8080#http://127.0.0.1:9103#' \
+    -e 's#http://tfl-mcp:8080#http://127.0.0.1:9104#')
+export MCP_REGISTRY
+sdo dev

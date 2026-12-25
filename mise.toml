@@ -16,6 +16,8 @@ node = "24"
 # Our own tool, so mise's wait before installing a new release is off: CI runs the
 # release the editor runs.
 "github:radiosilence/askama-analyzer" = { version = "latest", minimum_release_age = "0" }
+# Runs the development task, and writes the router from the files of the pages.
+"github:radiosilence/sando" = { version = "latest", minimum_release_age = "0" }
 
 [env]
 # Dev hostnames (radiosilence.dev = dev; blit.cc = prod). Must be on a domain

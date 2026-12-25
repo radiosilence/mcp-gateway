@@ -20,21 +20,21 @@ use crate::web::asked::Saved;
 
 /// Where a change to one is saved.
 #[post("/dashboard/{mcp}/settings/{field}")]
-pub(in crate::web) struct Choose {
+pub struct Choose {
     mcp: String,
     field: String,
     value: String,
 }
 
-#[view("dashboard/setting.html")]
-pub(super) struct Setting {
+#[view("dashboard/-setting.html")]
+pub struct Setting {
     mcp: String,
     field: String,
     label: String,
     state: SettingState,
 }
 
-pub(super) enum SettingState {
+pub enum SettingState {
     /// The backend is being asked.
     Loading,
     /// The choices, as `(value, label)`, the first the backend's own default.
@@ -50,7 +50,7 @@ impl Setting {
     /// The region's id. Each kind of region has its own prefix, and `.`, which
     /// no MCP or field id may hold, parts the MCP from the field, so no two
     /// regions' ids can meet.
-    pub(super) fn id_of(mcp: &str, field: &str) -> String {
+    pub fn id_of(mcp: &str, field: &str) -> String {
         format!("setting-{mcp}.{field}")
     }
 
@@ -60,12 +60,7 @@ impl Setting {
 
     /// The settings of `mcp`, with the choices the backend has given for what
     /// is `saved`, and those of them that are `stored`.
-    pub(super) fn all(
-        cx: &Reader,
-        mcp: &Mcp,
-        saved: &Saved,
-        stored: Option<&CredentialSet>,
-    ) -> Vec<Self> {
+    pub fn all(cx: &Reader, mcp: &Mcp, saved: &Saved, stored: Option<&CredentialSet>) -> Vec<Self> {
         let of = |(field, _): (&CredentialField, _)| {
             let answer = || {
                 let choices = &cx.state.questions.choices;
@@ -101,7 +96,7 @@ fn settings(mcp: &Mcp) -> impl Iterator<Item = (&CredentialField, &str)> {
 
 /// Asks the backend for the choices of each setting, once there are
 /// credentials to ask with. Returns the sum of which asking each is.
-pub(super) fn ask(cx: &Reader, mcp: &Mcp, saved: &Saved, stored: Option<&Stored>) -> u64 {
+pub fn ask(cx: &Reader, mcp: &Mcp, saved: &Saved, stored: Option<&Stored>) -> u64 {
     let Some((values, _)) = stored else {
         return 0;
     };
@@ -120,7 +115,7 @@ pub(super) fn ask(cx: &Reader, mcp: &Mcp, saved: &Saved, stored: Option<&Stored>
 }
 
 /// Says so as the choices of each setting land.
-pub(super) fn landing(cx: &Reader, mcp: &Mcp, saved: &Saved) -> Changes {
+pub fn landing(cx: &Reader, mcp: &Mcp, saved: &Saved) -> Changes {
     let choices = &cx.state.questions.choices;
     let landing =
         |(field, _): (&CredentialField, _)| choices.landing(&(saved.clone(), field.id.clone()));
@@ -169,7 +164,7 @@ fn setting<'a>(mcp: &'a Mcp, id: &str) -> AppResult<&'a CredentialField> {
 
 /// Save one setting, then tell the backend. The select already shows the
 /// choice, so the answer only says how it went.
-pub(in crate::web) async fn save(
+pub async fn save(
     State(s): State<AppState>,
     FragmentSession(session): FragmentSession,
     Choose { mcp, field, value }: Choose,

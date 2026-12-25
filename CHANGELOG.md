@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.22.7
+
+### Changed
+
+- **A list that changes order moves on the page.** Its rows are no longer sent again, so each keeps its focus, what is typed in it and what is open.
+
+### Internal
+
+- **mise asks GitHub for the releases of our own tools.** Its index of versions can be hours behind, which had CI run an `sdo` from before the one it needs.
+
 ## 0.22.6
 
 ### Internal

@@ -9,8 +9,8 @@ use axum::extract::{Form, State};
 use axum::response::{Redirect, Result};
 use koan_kit_web as kit;
 
-use super::badge::Badge;
-use super::setting::{self, Setting};
+use super::_badge::Badge;
+use super::_setting::{self, Setting};
 use super::{Dashboard, Reader, Stored};
 use crate::auth::extract::FragmentSession;
 use crate::backend::sync::sync;
@@ -23,12 +23,12 @@ use crate::web::asked::Saved;
 /// Where the credential form saves. What it holds is the registry's to say, so
 /// the fields are read beside it.
 #[post("/dashboard/{mcp}/credentials")]
-pub(in crate::web) struct Save {
+pub struct Save {
     mcp: String,
 }
 
 #[post("/dashboard/{mcp}/disconnect")]
-pub(in crate::web) struct Disconnect {
+pub struct Disconnect {
     mcp: String,
 }
 
@@ -36,8 +36,8 @@ pub(in crate::web) struct Disconnect {
 /// answers is of. What is asked again is then followed anew.
 type Key = (Saved, u64);
 
-#[view("dashboard/panel.html")]
-pub(super) struct Panel {
+#[view("dashboard/-panel.html")]
+pub struct Panel {
     mcp: String,
     name: String,
     key: Key,
@@ -68,8 +68,8 @@ enum Connection {
 
 /// How to add the MCP to Claude: its connector URL, and the command that adds
 /// it to Claude Code.
-#[view("dashboard/connector.html")]
-pub(super) struct Connector {
+#[view("dashboard/-connector.html")]
+pub struct Connector {
     mcp: String,
     url: String,
     command: String,
@@ -106,14 +106,14 @@ impl Connector {
 
     /// The id of what says how to add `mcp` to `client`. `.` parts the two, as
     /// it does in a setting's.
-    pub(super) fn folded_id(mcp: &str, client: &str) -> String {
+    pub fn folded_id(mcp: &str, client: &str) -> String {
         format!("add-{mcp}.{client}")
     }
 }
 
 /// The credential form, for connecting and for editing once connected.
 /// Settings are not in it: they are saved on their own.
-#[view("dashboard/credentials.html")]
+#[view("dashboard/-credentials.html")]
 struct Credentials {
     mcp: String,
     inputs: Vec<Input>,
@@ -220,7 +220,7 @@ impl Input {
 }
 
 impl Panel {
-    pub(super) fn id_of(mcp: &str) -> String {
+    pub fn id_of(mcp: &str) -> String {
         format!("panel-{mcp}")
     }
 
@@ -300,7 +300,7 @@ impl Part for Panel {
     fn changes((saved, _): Key, cx: &Reader) -> Changes {
         let verdict = cx.state.questions.verdicts.landing(&saved);
         match cx.state.config.mcp(&saved.mcp) {
-            Some(mcp) => verdict.or(setting::landing(cx, mcp, &saved)),
+            Some(mcp) => verdict.or(_setting::landing(cx, mcp, &saved)),
             None => verdict,
         }
     }
@@ -308,11 +308,11 @@ impl Part for Panel {
 
 /// One input per field. A plain map: `serde_urlencoded` cannot deserialize a
 /// newtype around one.
-pub(in crate::web) type CredentialForm = HashMap<String, String>;
+pub type CredentialForm = HashMap<String, String>;
 
 /// Save the credential form, then tell the backend of any setting it
 /// changed. A complaint leaves the form as the person typed it.
-pub(in crate::web) async fn save(
+pub async fn save(
     Save { mcp }: Save,
     State(s): State<AppState>,
     FragmentSession(session): FragmentSession,
@@ -343,7 +343,7 @@ pub(in crate::web) async fn save(
 }
 
 /// Wipe the stored credentials, once the page's Confirm has asked.
-pub(in crate::web) async fn disconnect(
+pub async fn disconnect(
     State(s): State<AppState>,
     FragmentSession(session): FragmentSession,
     Disconnect { mcp }: Disconnect,

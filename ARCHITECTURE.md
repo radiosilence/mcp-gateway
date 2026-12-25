@@ -38,37 +38,43 @@ pages, addresses and what of a page is live are
 [askamastar](https://github.com/radiosilence/askamastar)'s.
 
 ```
-src/web.rs                         the route table
+src/web.rs                         what stands around the routes, and the sign-in round trip
 src/web/assets.rs                  the stylesheet and the typeface
 src/web/asked.rs                   questions asked of backends, owned by the server
-src/web/page.rs                    the pages
-src/web/page/sign_in.rs            `/`
-src/web/page/dashboard.rs          `/dashboard`, and signing out
-src/web/page/dashboard/panel.rs    one MCP's panel; saving and disconnecting
-src/web/page/dashboard/badge.rs    its connection badge
-src/web/page/dashboard/setting.rs  a setting and its choices; saving it
+src/web/routes.rs                  the router, written by `sdo`
+src/web/routes/__root.rs           what is around every route
+src/web/routes/index.rs            `/`
+src/web/routes/dashboard.rs        `/dashboard`
+src/web/routes/dashboard/-panel.rs    one MCP's panel; saving and disconnecting
+src/web/routes/dashboard/-badge.rs    its connection badge
+src/web/routes/dashboard/-setting.rs  a setting and its choices; saving it
+src/web/routes/logout.rs           signing out
 src/web/escaping.rs                the escaping guard
 src/web/tests.rs                   the dashboard as a browser asks for it
 src/web/fixture.rs                 what both of those stand on
-templates/layout.html              the document every page extends
+templates/__root/layout.html       the document every page extends
 templates/<page>/page.html         each page
-templates/dashboard/<view>.html    what the dashboard is made of
+templates/dashboard/-<view>.html   what the dashboard is made of
 styles/app.css                     the stylesheet's source, compiled to assets/app.css
 ```
 
-A page's module and its template directory carry the name the UI gives it,
-and what a page is made of is a submodule of it, with its template beside the
-page's.
+What answers at an address is in the file named for it, by askamastar's
+[file convention](https://docs.rs/askamastar/latest/askamastar/reference/index.html#files),
+which is TanStack Router's. A file whose name begins with `-` is part of the
+page whose folder it is in, and templates have the names of the files that draw
+them. `sdo` writes `routes.rs` from the files: `mise run dev` at every change,
+and `sdo routes` once. CI fails if it is not what the files say.
 
-### The route table
+### The routes
 
-`web::routes` declares every route the browser uses in one place:
+`web::routes` puts the sign-in round trip and the assets beside the router that
+`sdo` writes:
 
-- **Pages**: `GET /` and `GET /dashboard`, each an `askamastar::Page`, sent
-  with `Cache-Control: no-store` so that nobody can go back to one after its
-  owner has signed out.
-- **Actions**: what a page posts to, each a handler in the module of what it
-  changes, its address a struct beside it (`panel::Save`, `setting::Choose`),
+- **Pages**: `GET /` and `GET /dashboard`, each an `askamastar::Page`, sent,
+  as everything in `routes/` is, with `Cache-Control: no-store`, so that nobody
+  can go back to one after its owner has signed out.
+- **Actions**: what a page posts to, each a handler in the file of what it
+  changes, its address a struct beside it (`_panel::Save`, `_setting::Choose`),
   which is also what a template writes the address with. askamastar refuses a
   POST another site's page sent. All but signing out take the session through
   `FragmentSession`, which refuses a request Datastar did not send and answers
@@ -81,7 +87,7 @@ page's.
 
 Every page implements `askamastar::Page`: its address, what it reads from the
 request (any axum extractor), and the view it loads, or
-the address to go to instead. Its template extends `layout.html`, and one
+the address to go to instead. Its template extends `__root/layout.html`, and one
 drawing of it answers a browser and a link followed in place. Signing out
 answers with a redirect that clears the cookie, after which the browser loads
 the next page whole and nothing typed on this one is left. The issuer's session

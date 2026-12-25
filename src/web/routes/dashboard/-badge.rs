@@ -7,13 +7,13 @@ use crate::backend::verify::{Verified, verify};
 use crate::config::Mcp;
 use crate::web::asked::Saved;
 
-pub(super) struct Badge {
+pub struct Badge {
     mcp: String,
     state: BadgeState,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum BadgeState {
+pub enum BadgeState {
     /// The backend is being asked.
     Checking,
     NotConfigured,
@@ -32,12 +32,12 @@ pub(super) enum BadgeState {
 }
 
 impl Badge {
-    pub(super) fn id_of(mcp: &str) -> String {
+    pub fn id_of(mcp: &str) -> String {
         format!("badge-{mcp}")
     }
 
     /// The badge of `mcp`, by what the backend has said of what is `saved`.
-    pub(super) fn of(cx: &Reader, mcp: &Mcp, saved: &Saved) -> Self {
+    pub fn of(cx: &Reader, mcp: &Mcp, saved: &Saved) -> Self {
         let state = match (mcp.no_auth || saved.at.is_some(), mcp.verify.is_some()) {
             (false, _) => BadgeState::NotConfigured,
             (true, false) => BadgeState::Connected,
@@ -56,7 +56,7 @@ impl Badge {
         Self::id_of(&self.mcp)
     }
 
-    pub(super) fn status(&self) -> kit::Status<'static> {
+    pub fn status(&self) -> kit::Status<'static> {
         let status = match self.state {
             BadgeState::Checking => kit::Status::wait("Checking…").busy(true),
             BadgeState::NotConfigured => kit::Status::warn("Not configured"),
@@ -83,7 +83,7 @@ impl BadgeState {
 
 /// Asks whether the backend accepts what is `stored`, if there is anything to
 /// ask. Returns which asking it is, or nought.
-pub(super) fn ask(cx: &Reader, mcp: &Mcp, saved: &Saved, stored: Option<&Stored>) -> u64 {
+pub fn ask(cx: &Reader, mcp: &Mcp, saved: &Saved, stored: Option<&Stored>) -> u64 {
     if mcp.verify.is_none() || !(mcp.no_auth || stored.is_some()) {
         return 0;
     }

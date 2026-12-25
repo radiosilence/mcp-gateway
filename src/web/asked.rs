@@ -42,7 +42,7 @@ type Choices = Result<Vec<Choice>, String>;
 
 /// What `sub` has stored for `mcp`, as it was saved at a moment, if anything is.
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub(super) struct Saved {
+pub struct Saved {
     pub sub: String,
     pub mcp: String,
     pub at: Option<OffsetDateTime>,

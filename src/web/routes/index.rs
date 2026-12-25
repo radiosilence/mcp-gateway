@@ -4,15 +4,15 @@
 use askamastar::{Address as _, Page, get, view};
 use koan_kit_web as kit;
 
-use super::dashboard::Dashboard;
 use crate::auth::extract::MaybeSession;
 use crate::web::assets;
+use crate::web::routes::dashboard::Dashboard;
 
 #[get("/")]
-pub(in crate::web) struct SignIn {}
+pub struct SignIn {}
 
-#[view("sign_in/page.html")]
-pub(in crate::web) struct SignInView {}
+#[view("index/page.html")]
+pub struct SignInView {}
 
 impl Page for SignIn {
     type Cx = MaybeSession;

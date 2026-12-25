@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.22.6
+
+### Internal
+
+- **`mise run dev` shows each change in the open page.** It runs the gateway under `sdo dev`, with Postgres, Hydra and the backends in Docker. `POSTGRES_PORT` moves Postgres when something else has 5432.
+- **Templates are formatted with askama-analyzer 0.9.0, and CI requires it.** The check was advisory until they were.
+- **The web UI's code is laid out by address.** What answers at an address is in the file of `src/web/routes/` named for it, by the names of askamastar's file convention, and `sdo` writes the router from the files. askamastar is 0.7.0.
+
 ## 0.22.5
 
 ### Internal

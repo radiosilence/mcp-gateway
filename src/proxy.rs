@@ -2,13 +2,15 @@
 //!
 //! Per request: introspect the bearer at Hydra to get the subject, decrypt the
 //! subject's credentials for this MCP, replace any client-supplied copy of
-//! those headers with the stored values, forward, and stream the response back
-//! (streamable-HTTP responses can be SSE).
+//! those headers with the stored values, and stream the request to the backend
+//! and the response back (streamable-HTTP responses can be SSE). The request
+//! body is not read until the bearer is accepted, and never held whole, so how
+//! large one may be is each backend's decision.
 //!
 //! No valid bearer gets a 401 with an RFC 9728 `WWW-Authenticate`, which is
 //! what starts a client's OAuth flow.
 
-use axum::body::{Body, Bytes};
+use axum::body::{Body, HttpBody};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
@@ -32,7 +34,7 @@ pub async fn handle(
     method: Method,
     uri: Uri,
     mut headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     let Some(mcp) = state.config.mcp(&id) else {
         return (StatusCode::NOT_FOUND, "unknown mcp").into_response();
@@ -72,7 +74,6 @@ pub async fn handle(
     // must not land on the gateway's origin; MCP sessions use `mcp-session-id`.
     headers.remove(header::AUTHORIZATION);
     headers.remove(header::HOST);
-    headers.remove(header::CONTENT_LENGTH);
     headers.remove(header::COOKIE);
     for h in HOP_BY_HOP {
         headers.remove(h);
@@ -104,14 +105,7 @@ pub async fn handle(
         Some(query) => format!("{}?{query}", mcp.backend),
         None => mcp.backend.clone(),
     };
-    let mut upstream = match state
-        .proxy_http
-        .request(method, url)
-        .headers(headers)
-        .body(body)
-        .send()
-        .await
-    {
+    let mut upstream = match forward(&state.proxy_http, method, url, headers, body).await {
         Ok(r) => r,
         Err(e) => {
             tracing::error!(error = %e, mcp = %id, "backend request failed");
@@ -141,6 +135,23 @@ pub async fn handle(
     *out.status_mut() = status;
     *out.headers_mut() = resp_headers;
     out
+}
+
+/// Send the request on, streaming its body. `Content-Length` goes with it, so a
+/// backend can judge the size up front; a request with no body gets none, as
+/// an empty stream would be sent chunked.
+async fn forward(
+    client: &reqwest::Client,
+    method: Method,
+    url: String,
+    headers: HeaderMap,
+    body: Body,
+) -> reqwest::Result<reqwest::Response> {
+    let mut request = client.request(method, url).headers(headers);
+    if !body.is_end_stream() {
+        request = request.body(reqwest::Body::wrap_stream(body.into_data_stream()));
+    }
+    request.send().await
 }
 
 /// The auth scheme is case-insensitive (RFC 9110 §11.1).
@@ -187,5 +198,50 @@ mod tests {
         assert_eq!(bearer(&auth("Basic abc")), None);
         assert_eq!(bearer(&auth("Bearer ")), None);
         assert_eq!(bearer(&HeaderMap::new()), None);
+    }
+
+    /// Reports the framing headers it was sent and how much body followed.
+    async fn backend() -> String {
+        let app = axum::Router::new().fallback(|headers: HeaderMap, body: Body| async move {
+            let framing = [header::CONTENT_LENGTH, header::TRANSFER_ENCODING].map(|name| {
+                headers
+                    .get(name)
+                    .map_or("-".to_owned(), |v| v.to_str().unwrap().to_owned())
+            });
+            let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+            format!("{} {} {}", framing[0], framing[1], body.len())
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        url
+    }
+
+    async fn forwarded(method: Method, headers: HeaderMap, body: Body) -> String {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        forward(&client, method, backend().await, headers, body)
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_body_over_axums_default_limit_reaches_the_backend_with_its_length() {
+        let size = 3 * 1024 * 1024;
+        let headers = HeaderMap::from_iter([(header::CONTENT_LENGTH, HeaderValue::from(size))]);
+        assert_eq!(
+            forwarded(Method::POST, headers, Body::from(vec![b'a'; size])).await,
+            format!("{size} - {size}")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_without_a_body_is_forwarded_without_one() {
+        assert_eq!(
+            forwarded(Method::GET, HeaderMap::new(), Body::empty()).await,
+            "- - 0"
+        );
     }
 }

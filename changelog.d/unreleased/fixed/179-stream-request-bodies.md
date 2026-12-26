@@ -1,0 +1,1 @@
+- **Requests over 2 MB reach the backend.** The gateway read each request into memory, up to 2 MB, before checking its token, so large inline attachments were refused. It now checks the token first and streams the body through; each backend sets its own limit.

@@ -1,0 +1,1 @@
+- **The gateway can go on a Home Screen.** It has an icon of its own and opens without the browser around it, named MCP Gateway.

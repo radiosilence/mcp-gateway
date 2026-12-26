@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>MCP Gateway</title>
+  <rect width="64" height="64" fill="#1e1e1e"/>
+  <g fill="#4fd6f0">
+    <rect x="22" y="12" width="5" height="15"/>
+    <rect x="37" y="12" width="5" height="15"/>
+    <path d="M17 25h30v7a15 15 0 0 1-30 0z"/>
+    <rect x="29.5" y="45" width="5" height="9"/>
+  </g>
+</svg>

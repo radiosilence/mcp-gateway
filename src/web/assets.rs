@@ -1,4 +1,4 @@
-//! The page's stylesheet, embedded in the binary and served under
+//! The page's stylesheet and icons, embedded in the binary and served under
 //! fingerprinted addresses, so a browser keeps each for good and a page from a
 //! new build fetches the new copy at once. Datastar is askama_datastar's copy,
 //! which askamastar serves, and the typeface the kit's.
@@ -18,14 +18,43 @@ const CSS_SOURCE: &str = include_str!("../../assets/app.css");
 
 static CSS: Asset = Asset::new(CSS_SOURCE.as_bytes(), "text/css; charset=utf-8");
 
+static ICON: Asset = Asset::new(include_bytes!("../../assets/icon.svg"), "image/svg+xml");
+static ICON_192: Asset = Asset::new(include_bytes!("../../assets/icon-192.png"), "image/png");
+static TOUCH_ICON: Asset = Asset::new(
+    include_bytes!("../../assets/apple-touch-icon.png"),
+    "image/png",
+);
+/// What a phone calls the gateway on its Home Screen, and that it opens as an app.
+static MANIFEST: Asset = Asset::new(
+    include_bytes!("../../assets/manifest.webmanifest"),
+    "application/manifest+json",
+);
+
+pub fn icon_url() -> String {
+    ICON.url("/assets/icon.svg")
+}
+
+pub fn touch_icon_url() -> String {
+    TOUCH_ICON.url("/assets/apple-touch-icon.png")
+}
+
+pub fn manifest_url() -> String {
+    MANIFEST.url("/assets/manifest.webmanifest")
+}
+
 /// The stylesheet's address, for the page's head.
 pub fn css_url() -> String {
     CSS.url(CSS_PATH)
 }
 
-/// The route serving the stylesheet.
+/// The routes serving the stylesheet, the icons and the manifest.
 pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
-    Router::new().route(CSS_PATH, get(CSS.serve()))
+    Router::new()
+        .route(CSS_PATH, get(CSS.serve()))
+        .route("/assets/icon.svg", get(ICON.serve()))
+        .route("/assets/icon-192.png", get(ICON_192.serve()))
+        .route("/assets/apple-touch-icon.png", get(TOUCH_ICON.serve()))
+        .route("/assets/manifest.webmanifest", get(MANIFEST.serve()))
 }
 
 /// The typeface's route, beside the stylesheet that asks for it. WOFF2 is

@@ -4,10 +4,9 @@
     {{ kit::Head::new(assets::css_url()).noindex() }}
     <title>{% block title %}MCP Gateway{% endblock %}</title>
     {{ askamastar::head() }}
-    <link
-      rel="icon"
-      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔌</text></svg>"
-    />
+    <link rel="icon" type="image/svg+xml" href="{{ assets::icon_url() }}">
+    <link rel="apple-touch-icon" href="{{ assets::touch_icon_url() }}">
+    <link rel="manifest" href="{{ assets::manifest_url() }}">
   </head>
   <body{{ askamastar::body() }}>
     {{ kit::SkipLink::new("Skip to content", "main") }}

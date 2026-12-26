@@ -79,7 +79,8 @@ async fn main() -> Result<()> {
 
     // A total timeout would cut SSE streams, so the proxy uses a read timeout,
     // which resets on every chunk. It is long because a tool call answered as
-    // plain JSON sends nothing until it has finished.
+    // plain JSON sends nothing until it has finished. Only a response resets it,
+    // so it also bounds how long a request may take to upload.
     //
     // Redirects are relayed rather than followed: following one would send the
     // injected credentials to whichever host it names.

@@ -10,12 +10,20 @@
 //! No valid bearer gets a 401 with an RFC 9728 `WWW-Authenticate`, which is
 //! what starts a client's OAuth flow.
 
+use std::time::Duration;
+
 use axum::body::{Body, HttpBody};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use futures_util::StreamExt;
 
 use crate::state::AppState;
+
+/// How much of a refused request is read and thrown away before answering:
+/// room for a 25 MB attachment as base64.
+const DISCARD_BYTES: usize = 40 * 1024 * 1024;
+const DISCARD_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub const HOP_BY_HOP: [&str; 8] = [
     "connection",
@@ -37,20 +45,20 @@ pub async fn handle(
     body: Body,
 ) -> Response {
     let Some(mcp) = state.config.mcp(&id) else {
-        return (StatusCode::NOT_FOUND, "unknown mcp").into_response();
+        return refuse(body, (StatusCode::NOT_FOUND, "unknown mcp").into_response()).await;
     };
 
     let Some(token) = bearer(&headers).map(str::to_owned) else {
-        return challenge(&state, &id);
+        return refuse(body, challenge(&state, &id)).await;
     };
     let sub = match state.hydra.introspect(&token).await {
         Ok(Some(sub)) => sub,
-        Ok(None) => return challenge(&state, &id),
+        Ok(None) => return refuse(body, challenge(&state, &id)).await,
         // A 401 would send the client back through OAuth for an outage that a
         // new token cannot fix.
         Err(e) => {
             tracing::error!(error = format!("{e:#}"), "token introspection failed");
-            return unavailable("authorization server unavailable");
+            return refuse(body, unavailable("authorization server unavailable")).await;
         }
     };
 
@@ -60,7 +68,7 @@ pub async fn handle(
             Ok(credentials) => credentials,
             Err(e) => {
                 tracing::error!(error = format!("{e:#}"), mcp = %id, "credential lookup failed");
-                return unavailable("credential store unavailable");
+                return refuse(body, unavailable("credential store unavailable")).await;
             }
         },
     };
@@ -135,6 +143,24 @@ pub async fn handle(
     *out.status_mut() = status;
     *out.headers_mut() = resp_headers;
     out
+}
+
+/// Answer without forwarding, once the client has finished sending or
+/// [`DISCARD_BYTES`] have been thrown away. Closing on a client that is still
+/// sending resets the connection, and it never sees the 401 that would start
+/// its OAuth flow.
+async fn refuse(body: Body, response: Response) -> Response {
+    let discard = async {
+        let mut body = body.into_data_stream();
+        let mut left = DISCARD_BYTES;
+        while left > 0
+            && let Some(Ok(chunk)) = body.next().await
+        {
+            left = left.saturating_sub(chunk.len());
+        }
+    };
+    let _ = tokio::time::timeout(DISCARD_TIMEOUT, discard).await;
+    response
 }
 
 /// Send the request on, streaming its body. `Content-Length` goes with it, so a
@@ -243,5 +269,26 @@ mod tests {
             forwarded(Method::GET, HeaderMap::new(), Body::empty()).await,
             "- - 0"
         );
+    }
+
+    #[tokio::test]
+    async fn a_client_still_sending_receives_the_refusal() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let app = axum::Router::new().fallback(|body: Body| async {
+            refuse(body, StatusCode::UNAUTHORIZED.into_response()).await
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let size = 8 * 1024 * 1024;
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let head = format!("POST / HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {size}\r\n\r\n");
+        client.write_all(head.as_bytes()).await.unwrap();
+        client.write_all(&vec![b'a'; size]).await.unwrap();
+        let mut status = String::new();
+        BufReader::new(client).read_line(&mut status).await.unwrap();
+        assert!(status.contains("401"), "{status}");
     }
 }

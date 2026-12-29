@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import * as k8s from "@pulumi/kubernetes";
 import * as pulumi from "@pulumi/pulumi";
 import * as random from "@pulumi/random";
@@ -8,6 +10,14 @@ import { HYDRA_USER, UNTRACKED, VERSIONS } from "./versions.ts";
 import { McpGatewayConfSchema } from "./mcp-gateway.schemas.ts";
 
 const SECRETS_NAME = "mcp-gateway-secrets";
+/** The Job that gives each database to its user, and its pods' `app` label. */
+const PG_OWNERS = "mcp-gateway-postgres-owners";
+
+/** Beside `src` and `dist` alike, and read by docker-compose.yml too. */
+const OWNER_SQL = readFileSync(
+  new URL("../sql/owner.sql", import.meta.url),
+  "utf8",
+);
 
 /**
  * What every pod and container here runs under. None of them needs root, a
@@ -122,7 +132,8 @@ export function hydraIngress(callers: HydraCallers) {
  * The MCP Gateway stack: an OAuth-fronted gateway for self-hosted MCP servers.
  *
  * Three deployments in one namespace, wired together:
- *  - postgres      — one instance, two DBs (gateway + hydra), hostPath PV.
+ *  - postgres      — one instance, two DBs (gateway + hydra), hostPath PV. A Job
+ *                    gives each DB to a user of its own.
  *  - hydra         — Ory Hydra (the OAuth AS). A migrate Job runs first. Its
  *                    public API is exposed at the auth hostname; admin is
  *                    in-cluster only.
@@ -132,7 +143,7 @@ export function hydraIngress(callers: HydraCallers) {
  *                    mcp --http), reached in-cluster; the gateway injects the
  *                    per-user credential.
  *
- * Generated secrets (Postgres password, Hydra SECRETS_SYSTEM, TOKEN_ENC_KEY)
+ * Generated secrets (Postgres passwords, Hydra SECRETS_SYSTEM, TOKEN_ENC_KEY)
  * never leave the cluster — created here via @pulumi/random and wired with
  * secretKeyRef. The only externally-provided secrets are the GitHub OAuth app
  * credentials (env → this module).
@@ -192,6 +203,14 @@ export function createMcpGateway(
     length: 32,
     special: false,
   });
+  const gatewayDbPassword = new random.RandomPassword("mcp-gateway-pg-gateway", {
+    length: 32,
+    special: false,
+  });
+  const hydraDbPassword = new random.RandomPassword("mcp-gateway-pg-hydra", {
+    length: 32,
+    special: false,
+  });
   const hydraSystemSecret = new random.RandomPassword(
     "mcp-gateway-hydra-system",
     { length: 48, special: false },
@@ -204,11 +223,22 @@ export function createMcpGateway(
   // One instance, two databases: the gateway's vault and Hydra's. They share it
   // deliberately — the two must agree on who a subject is, and a second
   // datastore would be a second thing to back up for three tables.
+  //
+  // Each belongs to a user of the same name, which cannot reach the other: Hydra's
+  // says who everybody is, so a way into the vault must not be a way into it.
+  // `pgUser` is the superuser the server was made with. No service signs in as it;
+  // the Job below does, and so does a deployment's backup, with
+  // `postgres-password` from the Secret.
   const pgUser = "mcpgw";
   const pgDb = "mcp_gateway";
+  const hydraDb = "hydra";
   const pgHost = "mcp-gateway-postgres";
-  const databaseUrl = pulumi.interpolate`postgres://${pgUser}:${pgPassword.result}@${sameNamespaceDns(pgHost)}:5432/${pgDb}`;
-  const hydraDsn = pulumi.interpolate`postgres://${pgUser}:${pgPassword.result}@${sameNamespaceDns(pgHost)}:5432/hydra?sslmode=disable`;
+  const pgUrl = (
+    user: string,
+    password: random.RandomPassword,
+    database: string,
+  ) =>
+    pulumi.interpolate`postgres://${user}:${password.result}@${sameNamespaceDns(pgHost)}:5432/${database}`;
 
   const secret = new k8s.core.v1.Secret(
     "mcp-gateway-secrets",
@@ -216,8 +246,14 @@ export function createMcpGateway(
       metadata: { name: "mcp-gateway-secrets", namespace },
       stringData: {
         "postgres-password": pgPassword.result,
-        "database-url": databaseUrl,
-        "hydra-dsn": hydraDsn,
+        "gateway-db-password": gatewayDbPassword.result,
+        "gateway-db-url": pgUrl(pgDb, gatewayDbPassword, pgDb),
+        "hydra-db-password": hydraDbPassword.result,
+        "hydra-db-url": pulumi.interpolate`${pgUrl(hydraDb, hydraDbPassword, hydraDb)}?sslmode=disable`,
+        // What the pods of 0.23.2 and earlier read. One that restarts before an
+        // update has replaced it still needs them.
+        "database-url": pgUrl(pgUser, pgPassword, pgDb),
+        "hydra-dsn": pulumi.interpolate`${pgUrl(pgUser, pgPassword, hydraDb)}?sslmode=disable`,
         "hydra-system-secret": hydraSystemSecret.result,
         "token-enc-key": tokenEncKey.base64,
         "oidc-client-secret": pulumi.output(secrets.oidcClientSecret),
@@ -231,7 +267,7 @@ export function createMcpGateway(
     "mcp-gateway-postgres-initdb",
     {
       metadata: { name: "mcp-gateway-postgres-initdb", namespace },
-      data: { "initdb.sql": "CREATE DATABASE hydra;\n" },
+      data: { "initdb.sql": `CREATE DATABASE ${hydraDb};\n` },
     },
     opts,
   );
@@ -317,7 +353,7 @@ export function createMcpGateway(
     { deleteBeforeReplace: true, provider },
   );
 
-  new k8s.core.v1.Service(
+  const pgService = new k8s.core.v1.Service(
     "mcp-gateway-postgres-service",
     {
       metadata: { name: pgHost, namespace },
@@ -329,10 +365,102 @@ export function createMcpGateway(
     opts,
   );
 
+  // Postgres holds the encrypted credential vault + Hydra's DB — only the
+  // gateway, Hydra and the Job below connect to it.
+  const pgPolicy = new k8s.networking.v1.NetworkPolicy(
+    "mcp-gateway-postgres-netpol",
+    {
+      metadata: { name: "mcp-gateway-postgres", namespace },
+      spec: {
+        podSelector: { matchLabels: { app: pgHost } },
+        policyTypes: ["Ingress"],
+        ingress: [
+          {
+            from: [
+              { podSelector: { matchLabels: { app: "mcp-gateway" } } },
+              { podSelector: { matchLabels: { app: "mcp-gateway-hydra" } } },
+              { podSelector: { matchLabels: { app: PG_OWNERS } } },
+            ],
+            ports: [{ protocol: "TCP", port: 5432 }],
+          },
+        ],
+      },
+    },
+    opts,
+  );
+
+  // Gives each database to its user. A Job rather than an init script, which the
+  // image runs only on an empty volume: this also moves over a server from before
+  // the users existed, without restarting it. Whatever is connected as the
+  // superuser meanwhile is unaffected, and nothing signs in as the new users until
+  // it has finished.
+  const pgOwnerSql = new k8s.core.v1.ConfigMap(
+    "mcp-gateway-postgres-owner-sql",
+    {
+      metadata: { name: "mcp-gateway-postgres-owner-sql", namespace },
+      data: { "owner.sql": OWNER_SQL },
+    },
+    opts,
+  );
+  const pgOwners = new k8s.batch.v1.Job(
+    PG_OWNERS,
+    {
+      metadata: {
+        // Named for what it does, so a new password or script is a new Job.
+        name: pulumi
+          .all([gatewayDbPassword.result, hydraDbPassword.result])
+          .apply((passwords) => {
+            const hash = createHash("sha256");
+            for (const part of [OWNER_SQL, ...passwords]) hash.update(`${part}\0`);
+            return `${PG_OWNERS}-${hash.digest("hex").slice(0, 10)}`;
+          }),
+        namespace,
+        // One that has failed for good is made again by the next update.
+        annotations: { "pulumi.com/replaceUnready": "true" },
+      },
+      spec: {
+        backoffLimit: 5,
+        template: {
+          metadata: { labels: { app: PG_OWNERS } },
+          spec: {
+            // A pod per attempt, so the log of a failed one stays.
+            restartPolicy: "Never",
+            automountServiceAccountToken: false,
+            securityContext: POD_CONFINED,
+            containers: [
+              { database: pgDb, password: "gateway-db-password" },
+              { database: hydraDb, password: "hydra-db-password" },
+            ].map(({ database, password }) => ({
+              name: database.replaceAll("_", "-"),
+              image: UNTRACKED.postgres,
+              command: ["psql", "-X", "-f", "/sql/owner.sql"],
+              env: [
+                { name: "PGHOST", value: sameNamespaceDns(pgHost) },
+                { name: "PGDATABASE", value: database },
+                { name: "PGUSER", value: pgUser },
+                { name: "PGPASSWORD", ...secretRef("postgres-password") },
+                { name: "PGCONNECT_TIMEOUT", value: "10" },
+                { name: "OWNER", value: database },
+                { name: "OWNER_PASSWORD", ...secretRef(password) },
+              ],
+              // The image's postgres user.
+              securityContext: { ...CONFINED, runAsUser: 999, runAsGroup: 999 },
+              volumeMounts: [{ name: "sql", mountPath: "/sql" }],
+            })),
+            volumes: [
+              { name: "sql", configMap: { name: pgOwnerSql.metadata.name } },
+            ],
+          },
+        },
+      },
+    },
+    { dependsOn: [secret, pgDeploy, pgService, pgPolicy], provider },
+  );
+
   // --- Hydra: migrate Job, then Deployment + public/admin Services ---
   const hydraImage = UNTRACKED.hydra;
   const hydraEnvCommon = [
-    { name: "DSN", ...secretRef("hydra-dsn") },
+    { name: "DSN", ...secretRef("hydra-db-url") },
     { name: "SECRETS_SYSTEM", ...secretRef("hydra-system-secret") },
   ];
 
@@ -349,9 +477,9 @@ export function createMcpGateway(
         backoffLimit: 5,
         template: {
           metadata: {
-            // Postgres' NetworkPolicy admits app=mcp-gateway and
-            // app=mcp-gateway-hydra only, and a Job's pod otherwise carries
-            // nothing but job-name and controller-uid. Without this the
+            // Postgres' NetworkPolicy admits pods by their `app` label, and a
+            // Job's pod otherwise carries nothing but job-name and
+            // controller-uid. Without this the
             // migration is dropped rather than refused, so it presents as a
             // dial timeout to a Service that plainly has endpoints. It went
             // unnoticed while the cluster ran flannel, which enforces no
@@ -367,7 +495,7 @@ export function createMcpGateway(
                 name: "migrate",
                 image: hydraImage,
                 args: ["migrate", "sql", "-e", "--yes"],
-                env: [{ name: "DSN", ...secretRef("hydra-dsn") }],
+                env: [{ name: "DSN", ...secretRef("hydra-db-url") }],
                 securityContext: { ...CONFINED, ...HYDRA_USER },
               },
             ],
@@ -375,9 +503,9 @@ export function createMcpGateway(
         },
       },
     },
-    // Needs Postgres reachable (readinessProbe = pg_isready) before it can run
+    // Needs Hydra's user, and its database to be that user's, before it can run
     // the Hydra schema migration.
-    { dependsOn: [secret, pgDeploy], provider },
+    { dependsOn: [pgOwners], provider },
   );
 
   new k8s.apps.v1.Deployment(
@@ -578,7 +706,7 @@ export function createMcpGateway(
                     name: "MCP_REGISTRY",
                     value: mcpRegistry(conf.mcps, sameNamespaceDns),
                   },
-                  { name: "DATABASE_URL", ...secretRef("database-url") },
+                  { name: "DATABASE_URL", ...secretRef("gateway-db-url") },
                   { name: "TOKEN_ENC_KEY", ...secretRef("token-enc-key") },
                   {
                     name: "OIDC_CLIENT_ID",
@@ -606,8 +734,8 @@ export function createMcpGateway(
         },
       },
     },
-    // The gateway's own tables live in the same Postgres; wait for it.
-    { dependsOn: [pgDeploy], provider },
+    // It signs in as a user that this makes.
+    { dependsOn: [pgOwners], provider },
   );
   new k8s.core.v1.Service(
     "mcp-gateway-service",
@@ -638,29 +766,6 @@ export function createMcpGateway(
     },
     opts,
   );
-  // Postgres holds the encrypted credential vault + Hydra's DB — only the
-  // gateway and Hydra connect to it.
-  new k8s.networking.v1.NetworkPolicy(
-    "mcp-gateway-postgres-netpol",
-    {
-      metadata: { name: "mcp-gateway-postgres", namespace },
-      spec: {
-        podSelector: { matchLabels: { app: pgHost } },
-        policyTypes: ["Ingress"],
-        ingress: [
-          {
-            from: [
-              { podSelector: { matchLabels: { app: "mcp-gateway" } } },
-              { podSelector: { matchLabels: { app: "mcp-gateway-hydra" } } },
-            ],
-            ports: [{ protocol: "TCP", port: 5432 }],
-          },
-        ],
-      },
-    },
-    opts,
-  );
-
   // Hydra's admin API authenticates nobody, so which pods can reach it is the
   // whole of its access control.
   new k8s.networking.v1.NetworkPolicy(

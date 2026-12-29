@@ -25,22 +25,45 @@ services:
       timeout: 3s
       retries: 10
 
+  # One-shot: give each database to a user of its own, which cannot reach the
+  # other. Not an init script, so that a volume from before the users is moved
+  # over as well.
+  postgres-owners:
+    image: postgres:16
+    command:
+      - sh
+      - -ec
+      - |
+        for name in mcp_gateway hydra; do
+          PGDATABASE=$$name OWNER=$$name OWNER_PASSWORD=$$name psql -X -f /owner.sql
+        done
+    environment:
+      PGHOST: postgres
+      PGUSER: mcpgw
+      PGPASSWORD: mcpgw
+    volumes:
+      - ./deploy/pulumi/sql/owner.sql:/owner.sql:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: on-failure
+
   # One-shot: run Hydra's schema migrations before it serves.
   hydra-migrate:
     image: oryd/hydra:v2.2.0
     command: migrate sql -e --yes
     environment:
-      DSN: postgres://mcpgw:mcpgw@postgres:5432/hydra?sslmode=disable
+      DSN: postgres://hydra:hydra@postgres:5432/hydra?sslmode=disable
     depends_on:
-      postgres:
-        condition: service_healthy
+      postgres-owners:
+        condition: service_completed_successfully
     restart: on-failure
 
   hydra:
     image: oryd/hydra:v2.2.0
     command: serve all --dev
     environment:
-      DSN: postgres://mcpgw:mcpgw@postgres:5432/hydra?sslmode=disable
+      DSN: postgres://hydra:hydra@postgres:5432/hydra?sslmode=disable
       # Browser/Claude-facing issuer. Defaults to localhost; set HYDRA_ISSUER in
       # .env to a public tunnel hostname to test the Claude connector.
       URLS_SELF_ISSUER: ${HYDRA_ISSUER:-http://localhost:4444}
@@ -85,7 +108,7 @@ services:
       # Public URLs default to localhost; override in .env with tunnel hostnames
       # to test the Claude connector (see "Cloudflare tunnel" in the README).
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
-      DATABASE_URL: postgres://mcpgw:mcpgw@postgres:5432/mcp_gateway
+      DATABASE_URL: postgres://mcp_gateway:mcp_gateway@postgres:5432/mcp_gateway
       # Issuer is what the browser and Claude use to reach Hydra (advertised in
       # metadata, and where a dashboard login is sent); admin is in-network and
       # now only introspects.
@@ -190,8 +213,8 @@ services:
     ports:
       - "8080:8080"
     depends_on:
-      postgres:
-        condition: service_healthy
+      postgres-owners:
+        condition: service_completed_successfully
       hydra:
         condition: service_started
       fastmail-mcp:

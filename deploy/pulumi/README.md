@@ -44,6 +44,59 @@ An empty label set throws, because it would select every pod.
 Hydra's readiness probe runs inside its pod over loopback, so it does not depend
 on the CNI admitting node-originated traffic past the policy.
 
+## The databases and their users
+
+One Postgres holds two databases, `mcp_gateway` and `hydra`. Each belongs to a
+user of the same name, which cannot connect to the other: a hole in Hydra must
+not open the stored credentials, and one in the gateway must not let it decide
+whose an access token is. Neither user can make roles or databases, or run
+programs on the server.
+
+The Job `mcp-gateway-postgres-owners-<hash>` makes the users and gives them their
+databases, by running `sql/owner.sql` in each as the superuser, `mcpgw`. The
+gateway and Hydra wait for it. The hash is of the script and the two passwords, so
+a change to either runs it again.
+
+`mcpgw` is for the Job and for whatever looks after the server, such as a backup.
+Its password is `postgres-password` in the Secret `mcp-gateway-secrets`, and no
+service is given it.
+
+### A server from before the users
+
+Up to 0.23.2 both services signed in as `mcpgw`, which owned everything. An update
+moves such a server over by itself. Postgres is not restarted and no data is
+copied: the Job changes who owns each table, one at a time, while the old pods go
+on working as `mcpgw`, and only then do the gateway and Hydra roll over to their
+own users.
+
+If the Job cannot finish, the update stops there with the old pods still serving.
+It waits ten seconds for a table that a long query or a running `pg_dump` holds,
+then tries again in a new pod, six times in all. The log of the last pod says what
+stopped it, and the next update runs a failed Job again.
+
+To roll back, deploy the version before. It signs in as `mcpgw`, which can use the
+tables whoever owns them, and leaves the users unused. Updating again gives them
+new passwords and whatever tables were made meanwhile.
+
+### Restoring a dump
+
+A dump records who owned each table.
+
+- One taken since the users restores as it is, into a server that has them. On an
+  empty server, run the Job first.
+- One taken before gives the tables back to `mcpgw`, and the gateway fails with
+  `permission denied` until the Job has run again.
+
+The Job runs once. This runs a copy of it:
+
+```sh
+kubectl get jobs -n <namespace> -o json |
+  jq '.items | map(select(.metadata.name | startswith("mcp-gateway-postgres-owners"))) | first
+    | {apiVersion: "batch/v1", kind: "Job", metadata: {generateName: "postgres-owners-again-"}, spec}
+    | del(.spec.selector) | .spec.template.metadata = {labels: {app: "mcp-gateway-postgres-owners"}}' |
+  kubectl create -n <namespace> -f -
+```
+
 ## Every pod is confined
 
 Each container runs under `runAsNonRoot` with every capability dropped, no

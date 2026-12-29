@@ -18,6 +18,7 @@ See `deploy/pulumi/README.md`.
 | Component | Image | Notes |
 |---|---|---|
 | `postgres` | `postgres:16` | one instance, two DBs: `mcp_gateway` (gateway) + `hydra` |
+| `postgres-owners` | `postgres:16` | one-shot: gives each DB to a user of its own, which cannot reach the other |
 | `hydra-migrate` | `oryd/hydra:v2.2.0` | one-shot `migrate sql` before Hydra serves |
 | `hydra` | `oryd/hydra:v2.2.0` | the OAuth AS; public :4444, admin :4445 |
 | `gateway` | built from `Dockerfile` | the gateway (lean Rust); :8080; registry via `MCP_REGISTRY` |
@@ -60,7 +61,8 @@ Everything else stays as in compose. The deltas:
   security and permits http/lax DCR — unsafe for prod. Configure real DCR policy
   and `SERVE_PUBLIC_CORS_ENABLED` as needed.
 - **Secrets from the secret backend** (SOPS/Vault/sealed-secrets), never inline:
-  `POSTGRES_PASSWORD`, `DATABASE_URL`, Hydra `DSN`, `SECRETS_SYSTEM`,
+  `POSTGRES_PASSWORD` (the superuser's, which neither service is given),
+  `DATABASE_URL` and Hydra's `DSN` (a user each), `SECRETS_SYSTEM`,
   `TOKEN_ENC_KEY` (32-byte base64), `OIDC_CLIENT_SECRET`. The
   `TOKEN_ENC_KEY` is the one that unlocks every stored credential — tightest
   RBAC, never in an image or in git.

@@ -1,4 +1,5 @@
-//! Cookies carry only opaque ids; the state they name lives in the database.
+//! Cookies carry only opaque ids, signed over the rows they name; the state
+//! itself lives in the database.
 //!
 //! `__Host-` makes the browser refuse them unless they are `Secure`, scoped to
 //! `/` and carry no `Domain`, so a sibling subdomain cannot set or shadow them.

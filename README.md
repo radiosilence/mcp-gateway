@@ -395,7 +395,14 @@ Built to be internet-facing. The load-bearing pieces:
 - **Credentials encrypted at rest** — per-user MCP keys are sealed with
   XChaCha20-Poly1305. `TOKEN_ENC_KEY` is the only thing protecting them: keep it
   in a real secret store, never in the image or git. Rotating it orphans stored
-  keys (users re-paste) — acceptable given disposable state, but deliberate.
+  keys (users re-paste) and signs everyone out — acceptable given disposable
+  state, but deliberate.
+- **Dashboard sessions are signed** — the id in a session's cookie carries an
+  HMAC over the user, login and expiry in its row, under a key derived from
+  `TOKEN_ENC_KEY`. Someone who can write to the gateway's database but has no
+  key cannot add or edit a row to act as another user. This does not extend to
+  Hydra's own database, which decides whose an access token is: someone who can
+  write there could have their own token act as another user's.
 - **Hydra admin API is never exposed** — introspection and client lookups use the
   cluster-internal admin port only. It answers for any token without
   authenticating the caller.

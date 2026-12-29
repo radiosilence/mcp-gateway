@@ -1,6 +1,9 @@
-//! Encryption for stored credentials at rest: XChaCha20-Poly1305 with a random
-//! 24-byte nonce, under the 32-byte `TOKEN_ENC_KEY`. A database dump alone
-//! reveals nothing.
+//! What keeps the database from being trusted: [`Cipher`] for the credentials it
+//! holds, and [`Signer`] for the rows that say who somebody is.
+//!
+//! Credentials are encrypted at rest: XChaCha20-Poly1305 with a random 24-byte
+//! nonce, under the 32-byte `TOKEN_ENC_KEY`. A database dump alone reveals
+//! nothing.
 //!
 //! Each blob is bound to the row it belongs to through the associated data, so
 //! one user's sealed credentials copied into another's row fail to open. The
@@ -8,15 +11,20 @@
 //! the prefix is not bound to a row, and is never opened.
 //!
 //! Rotating the key would mean re-encrypting every stored credential and is not
-//! supported.
+//! supported. It would also end every session.
 
 use anyhow::{Context, Result, anyhow};
 use base64::Engine;
 use chacha20poly1305::aead::{Aead, Generate, KeyInit, Nonce, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
 
 const B64: base64::engine::general_purpose::GeneralPurpose =
     base64::engine::general_purpose::STANDARD;
+const B64_URL: base64::engine::general_purpose::GeneralPurpose =
+    base64::engine::general_purpose::URL_SAFE_NO_PAD;
 const V2: &str = "v2.";
 const NONCE_LEN: usize = 24;
 
@@ -100,12 +108,97 @@ impl Cipher {
     }
 }
 
+/// Makes and checks the ids a browser holds for a row, so that a row counts only
+/// while it says what the gateway wrote.
+///
+/// An id is `random.tag`, the tag being HMAC-SHA256 over the random part and the
+/// row's contents. Whoever can write to the database but does not hold the key
+/// cannot make a tag, so no id passes for a row they inserted or changed.
+#[derive(Clone)]
+pub struct Signer {
+    mac: Hmac<Sha256>,
+}
+
+impl Signer {
+    /// A signer whose key is derived from `root`, the key credentials are sealed
+    /// under, and is of no use for opening them.
+    pub fn new(root: &[u8]) -> Result<Self> {
+        anyhow::ensure!(root.len() == 32, "key must be exactly 32 bytes");
+        let mut key = [0u8; 32];
+        Hkdf::<Sha256>::new(None, root)
+            .expand(b"mcp-gateway row ids", &mut key)
+            .map_err(|e| anyhow!("deriving the row key failed: {e}"))?;
+        Ok(Self {
+            mac: <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&key)
+                .context("the row key is malformed")?,
+        })
+    }
+
+    /// The id that names `row`, made from `random`. `row` starts with its table,
+    /// so an id for one table names nothing in another.
+    pub fn sign(&self, random: &str, row: &[&str]) -> String {
+        let tag = self.tag(random, row).finalize().into_bytes();
+        format!("{random}.{}", B64_URL.encode(tag))
+    }
+
+    /// Whether [`Self::sign`] made `id` for exactly this `row`.
+    pub fn verify(&self, id: &str, row: &[&str]) -> bool {
+        id.split_once('.').is_some_and(|(random, tag)| {
+            B64_URL
+                .decode(tag)
+                .is_ok_and(|tag| self.tag(random, row).verify_slice(&tag).is_ok())
+        })
+    }
+
+    fn tag(&self, random: &str, row: &[&str]) -> Hmac<Sha256> {
+        let mut mac = self.mac.clone();
+        for part in std::iter::once(&random).chain(row) {
+            // The length first, so text cannot move from one part to the next.
+            mac.update(&(part.len() as u64).to_be_bytes());
+            mac.update(part.as_bytes());
+        }
+        mac
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn cipher() -> Cipher {
         Cipher::new(&[7u8; 32]).unwrap()
+    }
+
+    #[test]
+    fn an_id_names_only_the_row_it_was_signed_for() {
+        let signer = Signer::new(&[7u8; 32]).unwrap();
+        let id = signer.sign("random", &["sessions", "ab", "c"]);
+        assert!(signer.verify(&id, &["sessions", "ab", "c"]));
+        for row in [
+            &["sessions", "a", "bc"][..],
+            &["sessions", "ab", "d"],
+            &["sessions", "ab"],
+            &["oauth_flows", "ab", "c"],
+        ] {
+            assert!(!signer.verify(&id, row), "{row:?}");
+        }
+
+        let (_, tag) = id.split_once('.').unwrap();
+        for forged in ["random", "random.", "", &format!("other.{tag}")] {
+            assert!(!signer.verify(forged, &["sessions", "ab", "c"]), "{forged}");
+        }
+        let other = Signer::new(&[8u8; 32]).unwrap();
+        assert!(!other.verify(&id, &["sessions", "ab", "c"]));
+    }
+
+    #[test]
+    fn ids_are_not_signed_with_the_key_that_seals_credentials() {
+        let root = [7u8; 32];
+        let direct = Signer {
+            mac: <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&root).unwrap(),
+        };
+        let id = Signer::new(&root).unwrap().sign("random", &["sessions"]);
+        assert!(!direct.verify(&id, &["sessions"]));
     }
 
     #[test]

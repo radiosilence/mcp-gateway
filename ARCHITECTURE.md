@@ -22,7 +22,9 @@ gateway serves itself.
   in the store, established by an OIDC round trip through the same issuer
   (`auth::oidc`, `auth::routes`).
 - **The store** (`store`) keeps sessions and each person's credentials per
-  MCP, sealed with XChaCha20-Poly1305 and bound to their row (`crypto`).
+  MCP, sealed with XChaCha20-Poly1305 and bound to their row (`crypto`). The
+  ids that cookies hold for a session or a login in progress are signed over
+  the row they name, so a row that something else wrote or changed is refused.
 - **Backend questions** (`backend`) are GraphQL asked of an MCP with the
   person's credentials, over plain HTTP or the MCP's `graphql` tool:
   whether the credentials work (`backend::verify`), a setting's choices

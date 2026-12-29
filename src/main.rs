@@ -32,7 +32,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::auth::hydra::HydraAdmin;
 use crate::config::Config;
-use crate::crypto::Cipher;
+use crate::crypto::{Cipher, Signer};
 use crate::state::AppState;
 use crate::store::Store;
 
@@ -62,9 +62,10 @@ async fn main() -> Result<()> {
     let mut config = Config::from_env()?;
     let bind_addr = config.bind_addr.clone();
 
-    // Only the cipher needs the key, so it is not kept in the shared config.
-    let cipher = Cipher::new(&std::mem::take(&mut config.token_enc_key))?;
-    let store = Store::connect(&config.database_url, cipher).await?;
+    // Only the store needs the key, so it is not kept in the shared config.
+    let key = std::mem::take(&mut config.token_enc_key);
+    let (cipher, signer) = (Cipher::new(&key)?, Signer::new(&key)?);
+    let store = Store::connect(&config.database_url, cipher, signer).await?;
     store.migrate().await?;
     store.name_bare_secrets(&config.mcps).await?;
     tracing::info!("database connected & migrated");

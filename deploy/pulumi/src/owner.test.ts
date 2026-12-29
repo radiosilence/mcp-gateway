@@ -107,4 +107,32 @@ describe.skipIf(!server)("owner.sql", () => {
     ask(address(vault, vault, "second"), "SELECT * FROM sessions");
     expect(() => ask(before, "SELECT 1")).toThrow(/password authentication failed/);
   });
+
+  // An owner decides which schemas a session in its database searches first, the
+  // superuser's included, so it can stand a view of its own in for the catalog's.
+  it("runs nothing the owner has planted", () => {
+    const own = address(hydra, hydra, "first");
+    ask(own, `ALTER DATABASE ${hydra} SET search_path = public, pg_catalog`);
+    ask(
+      own,
+      `CREATE TABLE public.ran_as (name TEXT);
+       CREATE FUNCTION public.planted() RETURNS INT LANGUAGE plpgsql AS $$
+         BEGIN
+           INSERT INTO public.ran_as VALUES (current_user);
+           RETURN 0;
+         END $$;
+       CREATE VIEW public.pg_roles AS
+         SELECT * FROM pg_catalog.pg_roles OFFSET public.planted();
+       CREATE VIEW public.pg_class AS
+         SELECT * FROM pg_catalog.pg_class OFFSET public.planted()`,
+    );
+    ask(own, "SELECT count(*) FROM pg_roles, pg_class");
+    const ranAs = () => ask(own, "SELECT DISTINCT name FROM public.ran_as");
+    expect(ranAs()).toBe(hydra);
+
+    ask(address(hydra), "CREATE TABLE public.made_since (id INT)");
+    give(hydra, "first");
+    expect(ranAs()).toBe(hydra);
+    ask(own, "SELECT * FROM public.made_since");
+  });
 });

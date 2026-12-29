@@ -10,6 +10,11 @@
 \getenv owner OWNER
 \getenv password OWNER_PASSWORD
 
+-- The database's owner chooses the search_path a session in it starts with, and
+-- what is in its schemas. Every name below is looked up in the catalog alone, so
+-- that nothing of the owner's is run as the superuser.
+SET search_path = pg_catalog;
+
 -- Fail rather than wait behind a long query, which every later one would join.
 SET lock_timeout = '10s';
 

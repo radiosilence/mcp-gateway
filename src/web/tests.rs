@@ -5,13 +5,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use askama_datastar::escaping::send;
-use axum::body::{Body, BodyDataStream};
-use axum::http::{Request, StatusCode, header};
+use axum::Router;
+use axum::body::BodyDataStream;
+use axum::http::{StatusCode, header};
 use axum::response::Response;
 use axum::routing::post;
-use axum::{Json, Router};
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::StreamExt as _;
 use serde_json::json;
 use tokio::sync::oneshot;
@@ -19,7 +17,7 @@ use tower::ServiceExt as _;
 
 use super::asked::Saved;
 use super::fixture::{WAIT, backend, database, serve, signed_in, state};
-use crate::auth::cookie::{OAUTH_COOKIE, SESSION_COOKIE};
+use crate::auth::cookie::SESSION_COOKIE;
 use crate::backend::verify::Verified;
 use crate::config::Mcp;
 use crate::state::AppState;
@@ -68,52 +66,6 @@ async fn signing_out_ends_the_session_and_no_page_is_stored() {
     let page = ask("GET", "/dashboard", "same-origin").await;
     // The login would sign them in again without asking.
     assert_eq!(page.headers()[header::LOCATION], "/");
-}
-
-/// From the login to the dashboard, through an issuer that vouches for anyone.
-#[tokio::test]
-async fn signing_in_leads_to_the_dashboard() {
-    let Some(database_url) = database() else {
-        return;
-    };
-    let claims = json!({"sub": "github:1", "preferred_username": "pat"}).to_string();
-    let answer = json!({"id_token": format!("e30.{}.", URL_SAFE_NO_PAD.encode(claims))});
-    let token = Router::new().route("/oauth2/token", post(async move || Json(answer)));
-    let mut s = state(&database_url, Vec::new()).await;
-    Arc::get_mut(&mut s.config).unwrap().hydra_issuer =
-        serve(token).await.trim_end_matches("/graphql").into();
-    let router = super::routes().with_state(s);
-    let ask = async |address: &str, cookie: &str| {
-        let request = Request::builder()
-            .uri(address)
-            // What the rate limit counts by.
-            .header("x-forwarded-for", "203.0.113.1")
-            .header(header::COOKIE, cookie);
-        let request = request.body(Body::empty()).unwrap();
-        router.clone().oneshot(request).await.unwrap()
-    };
-    let cookie = |answer: &Response, name: &str| {
-        let mut set = answer.headers().get_all(header::SET_COOKIE).iter();
-        let set = set.find(|c| c.to_str().unwrap().starts_with(&format!("{name}=")));
-        let set = set.expect("no such cookie").to_str().unwrap();
-        set.split(';').next().unwrap().to_string()
-    };
-
-    let login = ask("/login", "").await;
-    assert_eq!(login.status(), StatusCode::FOUND);
-    let issuer = login.headers()[header::LOCATION].to_str().unwrap();
-    let issuer = url::Url::parse(issuer).unwrap();
-    let (_, csrf) = issuer.query_pairs().find(|(k, _)| k == "state").unwrap();
-    let flow = cookie(&login, OAUTH_COOKIE);
-
-    let callback = ask(&format!("/auth/callback?code=code&state={csrf}"), &flow).await;
-    assert_eq!(callback.status(), StatusCode::FOUND);
-    assert_eq!(callback.headers()[header::LOCATION], "/dashboard");
-
-    let page = ask("/dashboard", &cookie(&callback, SESSION_COOKIE)).await;
-    assert_eq!(page.status(), StatusCode::OK);
-    let page = axum::body::to_bytes(page.into_body(), usize::MAX).await;
-    assert!(String::from_utf8_lossy(&page.unwrap()).contains(">pat</span>"));
 }
 
 /// The stream a page opens that was last sent the version `seen`.

@@ -26,6 +26,8 @@ mod escaping;
 mod fixture;
 mod routes;
 #[cfg(test)]
+mod sign_in;
+#[cfg(test)]
 mod tests;
 
 pub use asked::Questions;

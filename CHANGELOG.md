@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.23.3
+
+### Security
+
+- **Everyone signs in to the dashboard again once, and a session's row is believed only as the gateway wrote it.** Someone who could write to the database could add a session for another user, or change whose an existing one was, and use the dashboard as them. The id in the cookie is now signed over the user, login and expiry in its row, under a key derived from `TOKEN_ENC_KEY`, and the rows of a login in progress are treated the same way. During a rolling update a sign-in can fail or have to be repeated until every replica is on this version. Rolling back is safe.
+- **The database no longer holds what a login in progress is finished with.** Someone who could read a login's row while a person was signing in to the dashboard could sign that person's browser in to an account of their own, or, reading Hydra's database as well, take the login over. The row now holds a hash of the id in the browser's cookie, and the OAuth `state` and PKCE verifier are derived from that id. A login that is refused is also dropped by the browser. One that is under way when the gateway is updated has to be started again.
+- **The gateway and Hydra each have a Postgres user of their own, which cannot connect to the other's database.** Both signed in as the superuser, so a hole in Hydra opened the stored credentials, and one in the gateway could change whose an access token is. The Pulumi component moves an existing server over during the update, with no manual step, downtime or restart of Postgres: a Job hands each database to its user while the old pods go on working, and the services roll over once it has finished. Rolling back is safe. A dump taken before the update and restored after it needs the Job run again, as the component's README describes. The superuser `mcpgw` and its `postgres-password` are unchanged, so a backup that uses them goes on working.
+
+### Internal
+
+- **Cargo dependencies updated.** `tokio`.
+- **Cargo dependencies updated.** `askamastar`.
+
 ## 0.23.2
 
 ### Internal

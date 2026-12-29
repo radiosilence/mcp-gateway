@@ -401,8 +401,8 @@ Built to be internet-facing. The load-bearing pieces:
   HMAC over the user, login and expiry in its row, under a key derived from
   `TOKEN_ENC_KEY`. Someone who can write to the gateway's database but has no
   key cannot add or edit a row to act as another user. This does not extend to
-  Hydra's own database, which decides whose an access token is: whoever can
-  write there can act as anyone through the proxy.
+  Hydra's own database, which decides whose an access token is: someone who can
+  write there could have their own token act as another user's.
 - **Hydra admin API is never exposed** — introspection and client lookups use the
   cluster-internal admin port only. It answers for any token without
   authenticating the caller.

@@ -323,6 +323,24 @@ jobs:
     needs: changes
     if: needs.changes.outputs.package == 'true'
     timeout-minutes: 15
+    # The test of sql/owner.sql moves databases over in a real server, with the
+    # runner's own psql.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: mcpgw
+          POSTGRES_PASSWORD: mcpgw
+          POSTGRES_DB: mcp_gateway
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mcpgw -d mcp_gateway"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://mcpgw:mcpgw@localhost:5432/mcp_gateway
     defaults:
       run:
         working-directory: deploy/pulumi
@@ -366,9 +384,8 @@ jobs:
           # shellcheck disable=SC2016 # the script is JavaScript
           node -e '
             const files = require("./pack.json")[0].files.map((f) => f.path);
-            const missing = ["dist/index.js", "dist/index.d.ts"].filter(
-              (f) => !files.includes(f),
-            );
+            const needed = ["dist/index.js", "dist/index.d.ts", "sql/owner.sql"];
+            const missing = needed.filter((f) => !files.includes(f));
             if (missing.length) {
               console.error(`::error::tarball is missing ${missing.join(", ")}`);
               console.error(files.join("\n"));

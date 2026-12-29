@@ -10,17 +10,13 @@ use url::Url;
 
 use crate::config::Config;
 
-/// A fresh PKCE verifier and its S256 challenge.
-pub fn pkce() -> (String, String) {
-    let mut bytes = [0u8; 32];
-    rand::fill(&mut bytes);
-    let verifier = URL_SAFE_NO_PAD.encode(bytes);
-    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-    (verifier, challenge)
+/// The S256 challenge of a PKCE verifier.
+fn challenge(verifier: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier))
 }
 
 /// Where to send the browser to have somebody signed in.
-pub fn authorize_url(config: &Config, csrf: &str, challenge: &str) -> String {
+pub fn authorize_url(config: &Config, csrf: &str, verifier: &str) -> String {
     let mut url =
         Url::parse(&format!("{}/oauth2/auth", config.oidc_issuer())).expect("the issuer is a URL");
     url.query_pairs_mut()
@@ -29,7 +25,7 @@ pub fn authorize_url(config: &Config, csrf: &str, challenge: &str) -> String {
         .append_pair("response_type", "code")
         .append_pair("scope", "openid profile")
         .append_pair("state", csrf)
-        .append_pair("code_challenge", challenge)
+        .append_pair("code_challenge", &challenge(verifier))
         .append_pair("code_challenge_method", "S256");
     url.into()
 }
@@ -112,17 +108,12 @@ pub async fn exchange_code(
 mod tests {
     use super::*;
 
+    /// The example in RFC 7636, appendix B.
     #[test]
     fn the_pkce_challenge_is_the_sha256_of_the_verifier() {
-        let (verifier, challenge) = pkce();
         assert_eq!(
-            challenge,
-            URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+            challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         );
-    }
-
-    #[test]
-    fn each_verifier_is_fresh() {
-        assert_ne!(pkce().0, pkce().0);
     }
 }

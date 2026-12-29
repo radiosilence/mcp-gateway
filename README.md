@@ -400,9 +400,16 @@ Built to be internet-facing. The load-bearing pieces:
 - **Dashboard sessions are signed** — the id in a session's cookie carries an
   HMAC over the user, login and expiry in its row, under a key derived from
   `TOKEN_ENC_KEY`. Someone who can write to the gateway's database but has no
-  key cannot add or edit a row to act as another user. This does not extend to
-  Hydra's own database, which decides whose an access token is: someone who can
-  write there could have their own token act as another user's.
+  key cannot add or edit a row to act as another user, and the rows of sessions
+  and logins in progress hold nothing to sign in with.
+- **Hydra's database is trusted** — it decides who a token or a sign-in belongs
+  to. Someone who can write there could act as any user, both through the proxy
+  with their own access token and on the dashboard, where the gateway starts a
+  session for whoever Hydra names. Reading it matters too: it holds each
+  authorization code as issued and the address of the login that asked for it,
+  `state` and PKCE challenge included. A code is of no use without the verifier,
+  but for as long as a login has not returned to the gateway, those are enough
+  to have its browser finish signed in as somebody else.
 - **Hydra admin API is never exposed** — introspection and client lookups use the
   cluster-internal admin port only. It answers for any token without
   authenticating the caller.

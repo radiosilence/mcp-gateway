@@ -25,6 +25,9 @@ gateway serves itself.
   MCP, sealed with XChaCha20-Poly1305 and bound to their row (`crypto`). The
   ids that cookies hold for a session or a login in progress are signed over
   the row they name, so a row that something else wrote or changed is refused.
+  Rows hold only a hash of those ids, and a login's OAuth `state` and PKCE
+  verifier are derived from its id when needed, so reading a row gives nothing
+  to sign in with.
 - **Backend questions** (`backend`) are GraphQL asked of an MCP with the
   person's credentials, over plain HTTP or the MCP's `graphql` tool:
   whether the credentials work (`backend::verify`), a setting's choices
@@ -53,7 +56,8 @@ src/web/routes/dashboard/-setting.rs  a setting and its choices; saving it
 src/web/routes/logout.rs           signing out
 src/web/escaping.rs                the escaping guard
 src/web/tests.rs                   the dashboard as a browser asks for it
-src/web/fixture.rs                 what both of those stand on
+src/web/sign_in.rs                 signing in, with others in the database
+src/web/fixture.rs                 what those three stand on
 templates/__root/layout.html       the document every page extends
 templates/<page>/page.html         each page
 templates/dashboard/-<view>.html   what the dashboard is made of

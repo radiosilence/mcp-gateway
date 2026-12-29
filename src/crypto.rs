@@ -114,30 +114,37 @@ impl Cipher {
 /// An id is `random.tag`, the tag being HMAC-SHA256 over the random part and the
 /// row's contents. Whoever can write to the database but does not hold the key
 /// cannot make a tag, so no id passes for a row they inserted or changed.
+///
+/// It also makes secrets that go with an id, so that a row need not hold them.
 #[derive(Clone)]
 pub struct Signer {
-    mac: Hmac<Sha256>,
+    ids: Hmac<Sha256>,
+    secrets: Hmac<Sha256>,
 }
 
 impl Signer {
-    /// A signer whose key is derived from `root`, the key credentials are sealed
-    /// under, and is of no use for opening them.
+    /// A signer whose keys are derived from `root`, the key credentials are sealed
+    /// under, and are of no use for opening them, or for one another's work.
     pub fn new(root: &[u8]) -> Result<Self> {
         anyhow::ensure!(root.len() == 32, "key must be exactly 32 bytes");
-        let mut key = [0u8; 32];
-        Hkdf::<Sha256>::new(None, root)
-            .expand(b"mcp-gateway row ids", &mut key)
-            .map_err(|e| anyhow!("deriving the row key failed: {e}"))?;
+        let root = Hkdf::<Sha256>::new(None, root);
+        let mac = |label: &str| {
+            let mut key = [0u8; 32];
+            root.expand(label.as_bytes(), &mut key)
+                .map_err(|e| anyhow!("deriving the key for {label} failed: {e}"))?;
+            <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&key)
+                .with_context(|| format!("the key for {label} is malformed"))
+        };
         Ok(Self {
-            mac: <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&key)
-                .context("the row key is malformed")?,
+            ids: mac("mcp-gateway row ids")?,
+            secrets: mac("mcp-gateway secrets of an id")?,
         })
     }
 
     /// The id that names `row`, made from `random`. `row` starts with its table,
     /// so an id for one table names nothing in another.
     pub fn sign(&self, random: &str, row: &[&str]) -> String {
-        let tag = self.tag(random, row).finalize().into_bytes();
+        let tag = mac_over(&self.ids, random, row).finalize().into_bytes();
         format!("{random}.{}", B64_URL.encode(tag))
     }
 
@@ -146,19 +153,29 @@ impl Signer {
         id.split_once('.').is_some_and(|(random, tag)| {
             B64_URL
                 .decode(tag)
-                .is_ok_and(|tag| self.tag(random, row).verify_slice(&tag).is_ok())
+                .is_ok_and(|tag| mac_over(&self.ids, random, row).verify_slice(&tag).is_ok())
         })
     }
 
-    fn tag(&self, random: &str, row: &[&str]) -> Hmac<Sha256> {
-        let mut mac = self.mac.clone();
-        for part in std::iter::once(&random).chain(row) {
-            // The length first, so text cannot move from one part to the next.
-            mac.update(&(part.len() as u64).to_be_bytes());
-            mac.update(part.as_bytes());
-        }
-        mac
+    /// The secret of `id` for `purpose`, which nobody without the key can work
+    /// out, even from the id. It says nothing of the id, or of another purpose's.
+    pub fn secret(&self, id: &str, purpose: &str) -> String {
+        B64_URL.encode(
+            mac_over(&self.secrets, id, &[purpose])
+                .finalize()
+                .into_bytes(),
+        )
     }
+}
+
+fn mac_over(mac: &Hmac<Sha256>, id: &str, parts: &[&str]) -> Hmac<Sha256> {
+    let mut mac = mac.clone();
+    for part in std::iter::once(&id).chain(parts) {
+        // The length first, so text cannot move from one part to the next.
+        mac.update(&(part.len() as u64).to_be_bytes());
+        mac.update(part.as_bytes());
+    }
+    mac
 }
 
 #[cfg(test)]
@@ -194,11 +211,28 @@ mod tests {
     #[test]
     fn ids_are_not_signed_with_the_key_that_seals_credentials() {
         let root = [7u8; 32];
+        let direct = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&root).unwrap();
         let direct = Signer {
-            mac: <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&root).unwrap(),
+            ids: direct.clone(),
+            secrets: direct,
         };
-        let id = Signer::new(&root).unwrap().sign("random", &["sessions"]);
+        let signer = Signer::new(&root).unwrap();
+        let id = signer.sign("random", &["sessions"]);
         assert!(!direct.verify(&id, &["sessions"]));
+        assert_ne!(direct.secret(&id, "state"), signer.secret(&id, "state"));
+    }
+
+    #[test]
+    fn a_secret_belongs_to_one_id_one_purpose_and_one_key() {
+        let signer = Signer::new(&[7u8; 32]).unwrap();
+        let secret = signer.secret("id", "state");
+        assert_eq!(secret, signer.secret("id", "state"));
+        assert_ne!(secret, signer.secret("id", "verifier"));
+        assert_ne!(secret, signer.secret("other", "state"));
+        let other = Signer::new(&[8u8; 32]).unwrap();
+        assert_ne!(secret, other.secret("id", "state"));
+        // The state is public, so it must not pass for a tag.
+        assert!(!signer.verify(&format!("id.{secret}"), &["state"]));
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //!
 //! A session's or a login flow's row is believed only if the id presented for it
 //! was signed over what the row says, so writing to the database is not enough
-//! to act as somebody.
+//! to act as somebody. Neither is reading it: a row holds only the id's hash.
 
 use std::collections::HashMap;
 
@@ -27,13 +27,15 @@ pub struct Session {
     pub login: String,
 }
 
-/// Login state held while the browser is at the issuer.
+/// What a login sends to the issuer, or proves to it, once the browser is back.
+/// Both follow from the id in the browser's cookie, so the database has neither.
 pub struct OAuthFlow {
     pub csrf: String,
     pub verifier: String,
 }
 
-fn session_key(id: &str) -> String {
+/// What a row holds of the id in a cookie.
+fn stored_id(id: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(id.as_bytes()))
 }
 
@@ -304,7 +306,7 @@ impl Store {
         let row = ["sessions", sub, login, &signed_expiry(expires_at)];
         let id = self.signer.sign(&new_id(), &row);
         sqlx::query("INSERT INTO sessions (id, sub, login, expires_at) VALUES ($1, $2, $3, $4)")
-            .bind(session_key(&id))
+            .bind(stored_id(&id))
             .bind(sub)
             .bind(login)
             .bind(expires_at)
@@ -318,28 +320,29 @@ impl Store {
         let row = sqlx::query(
             "SELECT sub, login, expires_at FROM sessions WHERE id = $1 AND expires_at > now()",
         )
-        .bind(session_key(id))
+        .bind(stored_id(id))
         .fetch_optional(&self.pool)
         .await?;
         let Some(row) = row else {
             return Ok(None);
         };
         let (sub, login): (String, String) = (row.get("sub"), row.get("login"));
-        if !self.signed(id, "sessions", &sub, &login, &row) {
+        if !self.signed(id, &["sessions", &sub, &login], &row) {
             return Ok(None);
         }
         Ok(Some(Session { sub, login }))
     }
 
-    /// Whether `id` was signed for `row` of `table`, which holds `first` and
-    /// `second` beside its expiry.
-    fn signed(&self, id: &str, table: &str, first: &str, second: &str, row: &PgRow) -> bool {
+    /// Whether `id` was signed for `row`, which holds `values` beside its expiry.
+    /// The first of them is its table.
+    fn signed(&self, id: &str, values: &[&str], row: &PgRow) -> bool {
         // Postgres holds expiries that do not decode, such as `infinity`.
         let signed = row.try_get("expires_at").is_ok_and(|expires_at| {
-            let row = [table, first, second, &signed_expiry(expires_at)];
-            self.signer.verify(id, &row)
+            let expires_at = signed_expiry(expires_at);
+            self.signer.verify(id, &[values, &[&expires_at]].concat())
         });
         if !signed {
+            let table = values[0];
             tracing::warn!(table, "refused a row that its id was not signed for");
         }
         signed
@@ -347,7 +350,7 @@ impl Store {
 
     pub async fn delete_session(&self, id: &str) -> Result<()> {
         sqlx::query("DELETE FROM sessions WHERE id = $1")
-            .bind(session_key(id))
+            .bind(stored_id(id))
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -365,47 +368,42 @@ impl Store {
         Ok(())
     }
 
-    // ---- Transient OAuth flow state (one-shot) ----
+    // ---- Logins in progress. A row says only that one has begun and has not
+    // been finished. ----
 
-    pub async fn create_oauth_flow(
-        &self,
-        csrf: &str,
-        verifier: &str,
-        ttl_secs: i64,
-    ) -> Result<String> {
+    /// Begin a login, and return the id for the browser to hold.
+    pub async fn create_oauth_flow(&self, ttl_secs: i64) -> Result<String> {
         let expires_at = expiry(ttl_secs);
-        let row = ["oauth_flows", csrf, verifier, &signed_expiry(expires_at)];
+        let row = ["oauth_flows", &signed_expiry(expires_at)];
         let id = self.signer.sign(&new_id(), &row);
-        sqlx::query(
-            "INSERT INTO oauth_flows (id, csrf, verifier, expires_at) VALUES ($1, $2, $3, $4)",
-        )
-        .bind(&id)
-        .bind(csrf)
-        .bind(verifier)
-        .bind(expires_at)
-        .execute(&self.pool)
-        .await?;
+        // `csrf` and `verifier` are left empty rather than dropped: a version that
+        // reads them does not start once a migration it lacks has run.
+        sqlx::query("INSERT INTO oauth_flows (id, csrf, expires_at) VALUES ($1, '', $2)")
+            .bind(stored_id(&id))
+            .bind(expires_at)
+            .execute(&self.pool)
+            .await?;
         Ok(id)
     }
 
-    /// Consume an OAuth flow: return it and delete it in one shot (only if
-    /// unexpired, and as the gateway wrote it).
-    pub async fn take_oauth_flow(&self, id: &str) -> Result<Option<OAuthFlow>> {
+    /// The secrets of the login that `id` names, whether or not there is one.
+    pub fn oauth_flow(&self, id: &str) -> OAuthFlow {
+        OAuthFlow {
+            csrf: self.signer.secret(id, "state"),
+            verifier: self.signer.secret(id, "verifier"),
+        }
+    }
+
+    /// Finish the login that `id` names: whether it was in progress, which it no
+    /// longer is.
+    pub async fn take_oauth_flow(&self, id: &str) -> Result<bool> {
         let row = sqlx::query(
-            "DELETE FROM oauth_flows WHERE id = $1 AND expires_at > now()
-             RETURNING csrf, verifier, expires_at",
+            "DELETE FROM oauth_flows WHERE id = $1 AND expires_at > now() RETURNING expires_at",
         )
-        .bind(id)
+        .bind(stored_id(id))
         .fetch_optional(&self.pool)
         .await?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let (csrf, verifier): (String, String) = (row.get("csrf"), row.get("verifier"));
-        if !self.signed(id, "oauth_flows", &csrf, &verifier, &row) {
-            return Ok(None);
-        }
-        Ok(Some(OAuthFlow { csrf, verifier }))
+        Ok(row.is_some_and(|row| self.signed(id, &["oauth_flows"], &row)))
     }
 }
 
@@ -468,7 +466,7 @@ mod tests {
 
             let update = format!("UPDATE sessions SET {change} WHERE id = $1");
             let done = sqlx::query(sqlx::AssertSqlSafe(update))
-                .bind(session_key(&id))
+                .bind(stored_id(&id))
                 .execute(&store.pool)
                 .await
                 .unwrap();
@@ -491,7 +489,7 @@ mod tests {
                 "INSERT INTO sessions (id, sub, login, expires_at)
                  VALUES ($1, 'github:victim', 'victim', now() + interval '10 minutes')",
             )
-            .bind(session_key(&id))
+            .bind(stored_id(&id))
             .execute(&store.pool)
             .await
             .unwrap();
@@ -502,42 +500,61 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_login_flow_is_taken_once_and_only_as_it_was_written() {
+    async fn a_login_is_finished_once_and_only_as_it_was_begun() {
         let Some(store) = database().await else {
             return;
         };
-        let id = store.create_oauth_flow("csrf", "pkce", 600).await.unwrap();
-        let flow = store.take_oauth_flow(&id).await.unwrap().unwrap();
-        assert_eq!((&*flow.csrf, &*flow.verifier), ("csrf", "pkce"));
-        assert!(store.take_oauth_flow(&id).await.unwrap().is_none());
+        let id = store.create_oauth_flow(600).await.unwrap();
+        assert!(store.take_oauth_flow(&id).await.unwrap());
+        assert!(!store.take_oauth_flow(&id).await.unwrap());
 
         for change in [
-            "csrf = 'theirs'",
-            "verifier = 'theirs'",
             "expires_at = expires_at + interval '1 day'",
+            "expires_at = 'infinity'",
         ] {
-            let id = store.create_oauth_flow("csrf", "pkce", 600).await.unwrap();
+            let id = store.create_oauth_flow(600).await.unwrap();
             let update = format!("UPDATE oauth_flows SET {change} WHERE id = $1");
             let done = sqlx::query(sqlx::AssertSqlSafe(update))
-                .bind(&id)
+                .bind(stored_id(&id))
                 .execute(&store.pool)
                 .await
                 .unwrap();
             assert_eq!(done.rows_affected(), 1);
-            let taken = store.take_oauth_flow(&id).await.unwrap();
-            assert!(taken.is_none(), "{change}");
+            assert!(!store.take_oauth_flow(&id).await.unwrap(), "{change}");
         }
 
         let chosen = new_id();
         sqlx::query(
-            "INSERT INTO oauth_flows (id, csrf, verifier, expires_at)
-             VALUES ($1, 'theirs', 'theirs', now() + interval '10 minutes')",
+            "INSERT INTO oauth_flows (id, csrf, expires_at)
+             VALUES ($1, '', now() + interval '10 minutes')",
         )
-        .bind(&chosen)
+        .bind(stored_id(&chosen))
         .execute(&store.pool)
         .await
         .unwrap();
-        assert!(store.take_oauth_flow(&chosen).await.unwrap().is_none());
+        assert!(!store.take_oauth_flow(&chosen).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_row_of_a_login_gives_nothing_of_it_away() {
+        let Some(store) = database().await else {
+            return;
+        };
+        let id = store.create_oauth_flow(600).await.unwrap();
+        let flow = store.oauth_flow(&id);
+        let row: String =
+            sqlx::query_scalar("SELECT to_jsonb(f)::text FROM oauth_flows f WHERE id = $1")
+                .bind(stored_id(&id))
+                .fetch_one(&store.pool)
+                .await
+                .unwrap();
+        let (random, tag) = id.split_once('.').unwrap();
+        for secret in [random, tag, &flow.csrf, &flow.verifier] {
+            assert!(!row.contains(secret), "{row}");
+        }
+        // Presenting what the row does hold is no use either.
+        assert!(!store.take_oauth_flow(&stored_id(&id)).await.unwrap());
+        assert!(store.take_oauth_flow(&id).await.unwrap());
     }
 
     #[tokio::test]

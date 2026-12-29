@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::auth::cookie::SESSION_COOKIE;
 use crate::auth::hydra::HydraAdmin;
 use crate::config::{Config, Mcp};
-use crate::crypto::Cipher;
+use crate::crypto::{Cipher, Signer};
 use crate::state::AppState;
 use crate::store::Store;
 
@@ -69,9 +69,9 @@ pub async fn serve(backend: Router) -> String {
 
 /// The gateway serving `mcps`, over the database at `database_url`.
 pub async fn state(database_url: &str, mcps: Vec<Mcp>) -> AppState {
-    let store = Store::connect(database_url, Cipher::new(&[7; 32]).unwrap())
-        .await
-        .unwrap();
+    let key = [7; 32];
+    let (cipher, signer) = (Cipher::new(&key).unwrap(), Signer::new(&key).unwrap());
+    let store = Store::connect(database_url, cipher, signer).await.unwrap();
     store.migrate().await.unwrap();
     let http = reqwest::Client::new();
     let config = Config {

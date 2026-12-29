@@ -1,20 +1,25 @@
-//! Persistence: the `(sub, mcp) → encrypted credential set` mapping.
+//! Persistence: the `(sub, mcp) → encrypted credential set` mapping, and who is
+//! signed in.
 //!
 //! Credentials are encrypted (see [`crate::crypto`]) before they touch a row.
 //! Losing the database costs users re-entering their credentials, nothing
 //! more.
+//!
+//! A session's or a login flow's row is believed only if the id presented for it
+//! was signed over what the row says, so writing to the database is not enough
+//! to act as somebody.
 
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
 use base64::Engine;
 use sha2::{Digest, Sha256};
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgPoolOptions, PgRow};
 use sqlx::{PgPool, Row};
 use time::OffsetDateTime;
 
 use crate::config::Mcp;
-use crate::crypto::{Cipher, is_bound, row_binding};
+use crate::crypto::{Cipher, Signer, is_bound, row_binding};
 
 /// A resolved dashboard session.
 pub struct Session {
@@ -38,10 +43,22 @@ fn new_id() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
 }
 
+/// When a row written now expires. Whole seconds, because Postgres rounds to
+/// microseconds and the expiry has to read back as it was signed.
+fn expiry(ttl_secs: i64) -> OffsetDateTime {
+    (OffsetDateTime::now_utc() + time::Duration::seconds(ttl_secs)).truncate_to_second()
+}
+
+/// An expiry as it is signed, to the smallest difference a row can hold.
+fn signed_expiry(at: OffsetDateTime) -> String {
+    at.unix_timestamp_nanos().to_string()
+}
+
 #[derive(Clone)]
 pub struct Store {
     pool: PgPool,
     cipher: Cipher,
+    signer: Signer,
 }
 
 /// What we know about a stored token without decrypting it — enough for the
@@ -76,14 +93,18 @@ fn decode_secret(plain: &str) -> Result<CredentialSet> {
 }
 
 impl Store {
-    pub async fn connect(database_url: &str, cipher: Cipher) -> Result<Self> {
+    pub async fn connect(database_url: &str, cipher: Cipher, signer: Signer) -> Result<Self> {
         let pool = PgPoolOptions::new()
             .max_connections(8)
             // Fail fast in an outage rather than holding every request.
             .acquire_timeout(std::time::Duration::from_secs(5))
             .connect(database_url)
             .await?;
-        Ok(Self { pool, cipher })
+        Ok(Self {
+            pool,
+            cipher,
+            signer,
+        })
     }
 
     /// Run embedded migrations (idempotent).
@@ -275,11 +296,13 @@ impl Store {
     }
 
     // ---- Dashboard sessions. The cookie carries the id; the table holds only
-    // its hash, so reading the table does not yield usable sessions. ----
+    // its hash, so reading the table does not yield usable sessions. The id is
+    // signed over the row, so writing the table does not either. ----
 
     pub async fn create_session(&self, sub: &str, login: &str, ttl_secs: i64) -> Result<String> {
-        let id = new_id();
-        let expires_at = OffsetDateTime::now_utc() + time::Duration::seconds(ttl_secs);
+        let expires_at = expiry(ttl_secs);
+        let row = ["sessions", sub, login, &signed_expiry(expires_at)];
+        let id = self.signer.sign(&new_id(), &row);
         sqlx::query("INSERT INTO sessions (id, sub, login, expires_at) VALUES ($1, $2, $3, $4)")
             .bind(session_key(&id))
             .bind(sub)
@@ -290,16 +313,36 @@ impl Store {
         Ok(id)
     }
 
+    /// The session `id` names, if its row is as the gateway wrote it.
     pub async fn get_session(&self, id: &str) -> Result<Option<Session>> {
-        let row =
-            sqlx::query("SELECT sub, login FROM sessions WHERE id = $1 AND expires_at > now()")
-                .bind(session_key(id))
-                .fetch_optional(&self.pool)
-                .await?;
-        Ok(row.map(|row| Session {
-            sub: row.get("sub"),
-            login: row.get("login"),
-        }))
+        let row = sqlx::query(
+            "SELECT sub, login, expires_at FROM sessions WHERE id = $1 AND expires_at > now()",
+        )
+        .bind(session_key(id))
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let (sub, login): (String, String) = (row.get("sub"), row.get("login"));
+        if !self.signed(id, "sessions", &sub, &login, &row) {
+            return Ok(None);
+        }
+        Ok(Some(Session { sub, login }))
+    }
+
+    /// Whether `id` was signed for `row` of `table`, which holds `first` and
+    /// `second` beside its expiry.
+    fn signed(&self, id: &str, table: &str, first: &str, second: &str, row: &PgRow) -> bool {
+        // Postgres holds expiries that do not decode, such as `infinity`.
+        let signed = row.try_get("expires_at").is_ok_and(|expires_at| {
+            let row = [table, first, second, &signed_expiry(expires_at)];
+            self.signer.verify(id, &row)
+        });
+        if !signed {
+            tracing::warn!(table, "refused a row that its id was not signed for");
+        }
+        signed
     }
 
     pub async fn delete_session(&self, id: &str) -> Result<()> {
@@ -330,8 +373,9 @@ impl Store {
         verifier: &str,
         ttl_secs: i64,
     ) -> Result<String> {
-        let id = new_id();
-        let expires_at = OffsetDateTime::now_utc() + time::Duration::seconds(ttl_secs);
+        let expires_at = expiry(ttl_secs);
+        let row = ["oauth_flows", csrf, verifier, &signed_expiry(expires_at)];
+        let id = self.signer.sign(&new_id(), &row);
         sqlx::query(
             "INSERT INTO oauth_flows (id, csrf, verifier, expires_at) VALUES ($1, $2, $3, $4)",
         )
@@ -344,19 +388,24 @@ impl Store {
         Ok(id)
     }
 
-    /// Consume an OAuth flow: return it and delete it in one shot (only if unexpired).
+    /// Consume an OAuth flow: return it and delete it in one shot (only if
+    /// unexpired, and as the gateway wrote it).
     pub async fn take_oauth_flow(&self, id: &str) -> Result<Option<OAuthFlow>> {
         let row = sqlx::query(
             "DELETE FROM oauth_flows WHERE id = $1 AND expires_at > now()
-             RETURNING csrf, verifier",
+             RETURNING csrf, verifier, expires_at",
         )
         .bind(id)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.map(|row| OAuthFlow {
-            csrf: row.get("csrf"),
-            verifier: row.get("verifier"),
-        }))
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let (csrf, verifier): (String, String) = (row.get("csrf"), row.get("verifier"));
+        if !self.signed(id, "oauth_flows", &csrf, &verifier, &row) {
+            return Ok(None);
+        }
+        Ok(Some(OAuthFlow { csrf, verifier }))
     }
 }
 
@@ -387,17 +436,116 @@ mod tests {
         }
     }
 
-    /// Against the Postgres in `TEST_DATABASE_URL`; skipped locally without one.
-    #[tokio::test]
-    async fn rows_in_older_forms_are_named_or_can_be_entered_again() {
+    /// The Postgres in `TEST_DATABASE_URL`; `None`, to skip, locally without one.
+    async fn database() -> Option<Store> {
         let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
             assert!(std::env::var_os("CI").is_none(), "set TEST_DATABASE_URL");
             eprintln!("skipped: set TEST_DATABASE_URL to a Postgres");
+            return None;
+        };
+        let key = [7u8; 32];
+        let (cipher, signer) = (Cipher::new(&key).unwrap(), Signer::new(&key).unwrap());
+        let store = Store::connect(&url, cipher, signer).await.unwrap();
+        store.migrate().await.unwrap();
+        Some(store)
+    }
+
+    #[tokio::test]
+    async fn a_session_is_refused_once_its_row_is_changed() {
+        let Some(store) = database().await else {
             return;
         };
-        let cipher = Cipher::new(&[7u8; 32]).unwrap();
-        let store = Store::connect(&url, cipher.clone()).await.unwrap();
-        store.migrate().await.unwrap();
+        for change in [
+            "sub = 'github:victim'",
+            "login = 'victim'",
+            "expires_at = expires_at + interval '1 day'",
+            "expires_at = expires_at + interval '1 microsecond'",
+            "expires_at = 'infinity'",
+        ] {
+            let id = store.create_session("github:1", "pat", 600).await.unwrap();
+            let session = store.get_session(&id).await.unwrap().unwrap();
+            assert_eq!((&*session.sub, &*session.login), ("github:1", "pat"));
+
+            let update = format!("UPDATE sessions SET {change} WHERE id = $1");
+            let done = sqlx::query(sqlx::AssertSqlSafe(update))
+                .bind(session_key(&id))
+                .execute(&store.pool)
+                .await
+                .unwrap();
+            assert_eq!(done.rows_affected(), 1);
+            assert!(store.get_session(&id).await.unwrap().is_none(), "{change}");
+            store.delete_session(&id).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_row_the_gateway_did_not_write_is_refused() {
+        let Some(store) = database().await else {
+            return;
+        };
+        let own = store.create_session("github:1", "pat", 600).await.unwrap();
+        let (_, tag) = own.split_once('.').unwrap();
+        let chosen = new_id();
+        for id in [chosen.clone(), format!("{chosen}.{tag}")] {
+            sqlx::query(
+                "INSERT INTO sessions (id, sub, login, expires_at)
+                 VALUES ($1, 'github:victim', 'victim', now() + interval '10 minutes')",
+            )
+            .bind(session_key(&id))
+            .execute(&store.pool)
+            .await
+            .unwrap();
+            assert!(store.get_session(&id).await.unwrap().is_none(), "{id}");
+            store.delete_session(&id).await.unwrap();
+        }
+        store.delete_session(&own).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_login_flow_is_taken_once_and_only_as_it_was_written() {
+        let Some(store) = database().await else {
+            return;
+        };
+        let id = store.create_oauth_flow("csrf", "pkce", 600).await.unwrap();
+        let flow = store.take_oauth_flow(&id).await.unwrap().unwrap();
+        assert_eq!((&*flow.csrf, &*flow.verifier), ("csrf", "pkce"));
+        assert!(store.take_oauth_flow(&id).await.unwrap().is_none());
+
+        for change in [
+            "csrf = 'theirs'",
+            "verifier = 'theirs'",
+            "expires_at = expires_at + interval '1 day'",
+        ] {
+            let id = store.create_oauth_flow("csrf", "pkce", 600).await.unwrap();
+            let update = format!("UPDATE oauth_flows SET {change} WHERE id = $1");
+            let done = sqlx::query(sqlx::AssertSqlSafe(update))
+                .bind(&id)
+                .execute(&store.pool)
+                .await
+                .unwrap();
+            assert_eq!(done.rows_affected(), 1);
+            let taken = store.take_oauth_flow(&id).await.unwrap();
+            assert!(taken.is_none(), "{change}");
+        }
+
+        let chosen = new_id();
+        sqlx::query(
+            "INSERT INTO oauth_flows (id, csrf, verifier, expires_at)
+             VALUES ($1, 'theirs', 'theirs', now() + interval '10 minutes')",
+        )
+        .bind(&chosen)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        assert!(store.take_oauth_flow(&chosen).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn rows_in_older_forms_are_named_or_can_be_entered_again() {
+        let Some(store) = database().await else {
+            return;
+        };
+        let cipher = &store.cipher;
         // Ids of its own, so tests sharing the database do not meet.
         let sub = format!("forms-{}", std::process::id());
         let mcps: Vec<Mcp> = serde_json::from_value(serde_json::json!([

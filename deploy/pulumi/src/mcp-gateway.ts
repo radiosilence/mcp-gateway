@@ -494,7 +494,7 @@ export function createMcpGateway(
               {
                 name: "migrate",
                 image: hydraImage,
-                args: ["migrate", "sql", "-e", "--yes"],
+                args: ["migrate", "sql", "up", "-e", "--yes"],
                 env: [{ name: "DSN", ...secretRef("hydra-db-url") }],
                 securityContext: { ...CONFINED, ...HYDRA_USER },
               },

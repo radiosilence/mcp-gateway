@@ -30,17 +30,16 @@ export const UNTRACKED = {
   postgres: "postgres:16",
   /**
    * Moved with the release notes open. Hydra owns the database holding every
-   * registered client, and a major bump needs `hydra migrate sql` run against
-   * it — Ory's unified versioning puts "latest" more than twenty majors ahead
-   * of the schema this database was created by, so an unattended bump is every
-   * client of this gateway unable to log in at once.
+   * registered client, and a new release migrates it as it is deployed. The
+   * README's "Moving Hydra to another version" says what to back up first and
+   * how to go back.
    */
-  hydra: "oryd/hydra:v2.2.0",
+  hydra: "oryd/hydra:v26.2.0",
 } as const;
 
 /**
- * The `ory` user of the Hydra image above, as numbers: the image names its user,
- * and `runAsNonRoot` can verify only a uid. An image built on another base can
- * use different ids, so check these when moving the pin.
+ * The `nonroot` user of the Hydra image above, as numbers: the image names its
+ * user, and `runAsNonRoot` can verify only a uid. The ids differ between
+ * releases, so check them when moving the pin.
  */
-export const HYDRA_USER = { runAsUser: 100, runAsGroup: 101 };
+export const HYDRA_USER = { runAsUser: 65532, runAsGroup: 65532 };

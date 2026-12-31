@@ -50,8 +50,8 @@ services:
 
   # One-shot: run Hydra's schema migrations before it serves.
   hydra-migrate:
-    image: oryd/hydra:v2.2.0
-    command: migrate sql -e --yes
+    image: oryd/hydra:v26.2.0
+    command: migrate sql up -e --yes
     environment:
       DSN: postgres://hydra:hydra@postgres:5432/hydra?sslmode=disable
     depends_on:
@@ -60,7 +60,7 @@ services:
     restart: on-failure
 
   hydra:
-    image: oryd/hydra:v2.2.0
+    image: oryd/hydra:v26.2.0
     command: serve all --dev
     environment:
       DSN: postgres://hydra:hydra@postgres:5432/hydra?sslmode=disable

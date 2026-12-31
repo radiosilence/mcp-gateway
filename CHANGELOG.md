@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.0
+
+### Changed
+
+- **Hydra moves from 2.2.0 to 26.2.0; back up its database before deploying.** 2.2.0 dates from February 2024 and gets no further fixes. The update migrates Hydra's schema before the new version serves, and a migration that failed for good is run again by the next update, with the log of each attempt kept. Clients, consents, sessions and tokens carry over, and ID tokens are signed with the same RS256 keys; a sign-in under way while Hydra rolls over has to be started again. To go back, deploy the previous package version. Sign-in, clients and tokens work on the new schema, but signing out at Hydra fails until `DB_IGNORE_UNKNOWN_TABLE_COLUMNS=true` is set on it, and consents given on 26.2.0 are not found. Never use `hydra migrate sql down`, which deletes those consents and their refresh tokens. The component's README has the backup command and the steps.
+
 ## 0.23.3
 
 ### Security

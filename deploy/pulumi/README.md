@@ -97,6 +97,68 @@ kubectl get jobs -n <namespace> -o json |
   kubectl create -n <namespace> -f -
 ```
 
+## Moving Hydra to another version
+
+The pin is `UNTRACKED.hydra` in `src/versions.ts`. A new one replaces the
+migration Job, and Hydra rolls over once the Job has finished. If the Job fails,
+the update stops with the old Hydra still serving. The log of its last pod says
+why, and the next update runs it again. A sign-in under way while Hydra rolls over
+fails and has to be started again; sessions, consents, clients and tokens carry
+over.
+
+Back up Hydra's database first. The dump holds client secret hashes, addresses
+and the encrypted signing keys, so keep it private and delete it afterwards:
+
+```sh
+umask 077
+kubectl exec -n <namespace> deployment/mcp-gateway-postgres -- \
+  pg_dump -U hydra -Fc hydra > hydra.dump
+```
+
+The `hydra` user exists from 0.23.3. On a server that still runs an earlier
+version, use `-U mcpgw`.
+
+To go back, deploy the package version before. On the schema 26.2.0 leaves, Hydra
+2.2.0 signs people in, revokes what a subject holds, and accepts the clients,
+tokens and login sessions made meanwhile. Two things do not work:
+
+- **Ending a login session.** Signing out at `/oauth2/sessions/logout`, ending a
+  session by its `sid`, and a login accepted with `remember: false` in a browser
+  that has a remembered one all fail, because 2.2.0 refuses table columns it does
+  not know. The same is true of the old Hydra from the migration until it is
+  replaced. This makes it ignore them:
+
+  ```sh
+  kubectl set env -n <namespace> deployment/mcp-gateway-hydra \
+    DB_IGNORE_UNKNOWN_TABLE_COLUMNS=true
+  ```
+
+- **Consents given on 26.2.0.** 2.2.0 does not find them. They are missing from its
+  list, and an identity provider that skips its screen for a remembered consent
+  asks again. The tokens issued under them still work.
+
+Test the same for any other pair of versions.
+
+**Never go back with `hydra migrate sql down`.** From 26.2.0 it deletes every
+consent recorded since the upgrade, and with each one the refresh tokens issued
+under it.
+
+The dump is for a damaged database. Restoring it loses whatever happened since,
+so every client whose refresh token has rotated has to sign in again. With the
+package version that made the dump deployed:
+
+```sh
+kubectl scale -n <namespace> deployment/mcp-gateway-hydra --replicas=0
+kubectl wait -n <namespace> --for=delete pod --timeout=2m \
+  -l 'app=mcp-gateway-hydra,!batch.kubernetes.io/job-name'
+kubectl exec -n <namespace> deployment/mcp-gateway-postgres -- \
+  psql -U hydra -d hydra -v ON_ERROR_STOP=1 -1 \
+  -c 'DROP SCHEMA public CASCADE' -c 'CREATE SCHEMA public'
+kubectl exec -i -n <namespace> deployment/mcp-gateway-postgres -- \
+  pg_restore -U hydra -d hydra --no-owner --exit-on-error --single-transaction < hydra.dump
+kubectl scale -n <namespace> deployment/mcp-gateway-hydra --replicas=1
+```
+
 ## Every pod is confined
 
 Each container runs under `runAsNonRoot` with every capability dropped, no

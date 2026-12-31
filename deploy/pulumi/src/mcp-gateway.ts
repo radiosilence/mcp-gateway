@@ -472,6 +472,8 @@ export function createMcpGateway(
         // secret forces a new Job). Lowercase it — k8s names are RFC 1123.
         name: pulumi.interpolate`mcp-gateway-hydra-migrate-${hydraSystemSecret.result.apply((s) => s.slice(0, 6).toLowerCase())}`,
         namespace,
+        // One that has failed for good is made again by the next update.
+        annotations: { "pulumi.com/replaceUnready": "true" },
       },
       spec: {
         backoffLimit: 5,
@@ -487,14 +489,15 @@ export function createMcpGateway(
             labels: { app: "mcp-gateway-hydra" },
           },
           spec: {
-            restartPolicy: "OnFailure",
+            // A pod per attempt, so the log of a failed one stays.
+            restartPolicy: "Never",
             automountServiceAccountToken: false,
             securityContext: POD_CONFINED,
             containers: [
               {
                 name: "migrate",
                 image: hydraImage,
-                args: ["migrate", "sql", "-e", "--yes"],
+                args: ["migrate", "sql", "up", "-e", "--yes"],
                 env: [{ name: "DSN", ...secretRef("hydra-db-url") }],
                 securityContext: { ...CONFINED, ...HYDRA_USER },
               },

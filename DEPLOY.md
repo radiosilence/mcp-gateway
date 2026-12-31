@@ -19,8 +19,8 @@ See `deploy/pulumi/README.md`.
 |---|---|---|
 | `postgres` | `postgres:16` | one instance, two DBs: `mcp_gateway` (gateway) + `hydra` |
 | `postgres-owners` | `postgres:16` | one-shot: gives each DB to a user of its own, which cannot reach the other |
-| `hydra-migrate` | `oryd/hydra:v2.2.0` | one-shot `migrate sql` before Hydra serves |
-| `hydra` | `oryd/hydra:v2.2.0` | the OAuth AS; public :4444, admin :4445 |
+| `hydra-migrate` | `oryd/hydra:v26.2.0` | one-shot `migrate sql up` before Hydra serves |
+| `hydra` | `oryd/hydra:v26.2.0` | the OAuth AS; public :4444, admin :4445 |
 | `gateway` | built from `Dockerfile` | the gateway (lean Rust); :8080; registry via `MCP_REGISTRY` |
 | `fastmail-mcp` | `ghcr.io/radiosilence/fastmail-cli` | backend MCP (`mcp --http`); internal :8080 |
 | `caldav-mcp` | `ghcr.io/radiosilence/caldav-cli` | backend MCP (`mcp --http --graphql`); internal :8080 |

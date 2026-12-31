@@ -101,9 +101,10 @@ kubectl get jobs -n <namespace> -o json |
 
 The pin is `UNTRACKED.hydra` in `src/versions.ts`. A new one replaces the
 migration Job, and Hydra rolls over once the Job has finished. If the Job fails,
-the update stops with the old Hydra still serving. A sign-in under way while
-Hydra rolls over fails and has to be started again; sessions, consents, clients
-and tokens carry over.
+the update stops with the old Hydra still serving. The log of its last pod says
+why, and the next update runs it again. A sign-in under way while Hydra rolls over
+fails and has to be started again; sessions, consents, clients and tokens carry
+over.
 
 Back up Hydra's database first. The dump holds client secret hashes, addresses
 and the encrypted signing keys, so keep it private and delete it afterwards:
@@ -114,9 +115,29 @@ kubectl exec -n <namespace> deployment/mcp-gateway-postgres -- \
   pg_dump -U hydra -Fc hydra > hydra.dump
 ```
 
-To go back, deploy the package version before. Hydra 2.2.0 runs on the schema
-26.2.0 leaves, and accepts the tokens and sessions made meanwhile. Test the same
-for any other pair of versions.
+The `hydra` user exists from 0.23.3. On a server that still runs an earlier
+version, use `-U mcpgw`.
+
+To go back, deploy the package version before. On the schema 26.2.0 leaves, Hydra
+2.2.0 signs people in, revokes what a subject holds, and accepts the clients,
+tokens and login sessions made meanwhile. Two things do not work:
+
+- **Ending a login session.** Signing out at `/oauth2/sessions/logout`, ending a
+  session by its `sid`, and a login accepted with `remember: false` in a browser
+  that has a remembered one all fail, because 2.2.0 refuses table columns it does
+  not know. The same is true of the old Hydra from the migration until it is
+  replaced. This makes it ignore them:
+
+  ```sh
+  kubectl set env -n <namespace> deployment/mcp-gateway-hydra \
+    DB_IGNORE_UNKNOWN_TABLE_COLUMNS=true
+  ```
+
+- **Consents given on 26.2.0.** 2.2.0 does not find them. They are missing from its
+  list, and an identity provider that skips its screen for a remembered consent
+  asks again. The tokens issued under them still work.
+
+Test the same for any other pair of versions.
 
 **Never go back with `hydra migrate sql down`.** From 26.2.0 it deletes every
 consent recorded since the upgrade, and with each one the refresh tokens issued

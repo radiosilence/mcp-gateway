@@ -78,35 +78,7 @@ pub async fn handle(
         tracing::debug!(%sub, mcp = %id, "no credential stored");
     }
 
-    // The session cookie must not reach backends, and a backend's Set-Cookie
-    // must not land on the gateway's origin; MCP sessions use `mcp-session-id`.
-    headers.remove(header::AUTHORIZATION);
-    headers.remove(header::HOST);
-    headers.remove(header::COOKIE);
-    for h in HOP_BY_HOP {
-        headers.remove(h);
-    }
-    for field in &mcp.fields {
-        headers.remove(&field.header);
-        let Some(value) = credentials
-            .as_ref()
-            .and_then(|c| c.get(&field.id))
-            .filter(|v| !v.is_empty())
-        else {
-            continue;
-        };
-        match HeaderValue::from_str(value) {
-            Ok(mut v) => {
-                v.set_sensitive(true);
-                headers.insert(field.header.clone(), v);
-            }
-            Err(_) => tracing::warn!(
-                mcp = %id,
-                field = %field.id,
-                "stored credential is not a valid header value; skipping"
-            ),
-        }
-    }
+    prepare_headers(&mut headers, mcp, credentials.as_ref());
 
     let url = match uri.query() {
         Some(query) if mcp.backend.contains('?') => format!("{}&{query}", mcp.backend),
@@ -143,6 +115,41 @@ pub async fn handle(
     *out.status_mut() = status;
     *out.headers_mut() = resp_headers;
     out
+}
+
+fn prepare_headers(
+    headers: &mut HeaderMap,
+    mcp: &crate::config::Mcp,
+    credentials: Option<&crate::store::CredentialSet>,
+) {
+    // The session cookie must not reach backends, and a backend's Set-Cookie
+    // must not land on the gateway's origin; MCP sessions use `mcp-session-id`.
+    headers.remove(header::AUTHORIZATION);
+    headers.remove(header::HOST);
+    headers.remove(header::COOKIE);
+    for h in HOP_BY_HOP {
+        headers.remove(h);
+    }
+    for field in &mcp.fields {
+        headers.remove(&field.header);
+        let Some(value) = credentials
+            .and_then(|c| c.get(&field.id))
+            .filter(|v| !v.is_empty())
+        else {
+            continue;
+        };
+        match HeaderValue::from_str(value) {
+            Ok(mut v) => {
+                v.set_sensitive(true);
+                headers.insert(field.header.clone(), v);
+            }
+            Err(_) => tracing::warn!(
+                mcp = %mcp.id,
+                field = %field.id,
+                "stored credential is not a valid header value; skipping"
+            ),
+        }
+    }
 }
 
 /// Answer without forwarding, once the client has finished sending or
@@ -212,6 +219,50 @@ fn unavailable(message: &'static str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hivemind_only_receives_the_authenticated_subjects_read_token() {
+        let registry = crate::config::load_registry(include_str!("../docs/hivemind.yaml")).unwrap();
+        let [mcp] = registry.as_slice() else {
+            panic!("expected one entry")
+        };
+        assert_eq!(mcp.id, "hivemind");
+        assert!(!mcp.no_auth);
+        assert_eq!(mcp.backend, "http://127.0.0.1:8787/mcp");
+        assert_eq!(
+            mcp.graphql.as_deref(),
+            Some("http://127.0.0.1:8787/graphql")
+        );
+        assert_eq!(mcp.verify.as_ref().unwrap().query, "{ ready }");
+        let key = "x-hivemind-token";
+        for token in [
+            Some("first"),
+            Some("second"),
+            None,
+            Some(""),
+            Some("bad\nvalue"),
+        ] {
+            let mut headers = auth("Bearer client");
+            headers.append(key, HeaderValue::from_static("forged"));
+            headers.append(key, HeaderValue::from_static("duplicate"));
+            headers.insert(
+                "mcp-protocol-version",
+                HeaderValue::from_static("2025-06-18"),
+            );
+            let credentials =
+                token.map(|v| crate::store::CredentialSet::from([("token".into(), v.into())]));
+            prepare_headers(&mut headers, mcp, credentials.as_ref());
+            assert!(!headers.contains_key(header::AUTHORIZATION));
+            assert_eq!(headers["mcp-protocol-version"], "2025-06-18");
+            if let Some(value @ ("first" | "second")) = token {
+                assert_eq!(headers.get_all(key).iter().count(), 1);
+                assert_eq!(headers[key], value);
+                assert!(headers[key].is_sensitive());
+            } else {
+                assert!(!headers.contains_key(key));
+            }
+        }
+    }
 
     fn auth(value: &str) -> HeaderMap {
         HeaderMap::from_iter([(header::AUTHORIZATION, HeaderValue::from_str(value).unwrap())])

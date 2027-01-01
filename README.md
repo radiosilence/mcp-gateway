@@ -183,6 +183,15 @@ JSON is accepted too, since every JSON document is valid YAML.
 `docker-compose.yml` is the worked example: the registry sits in the `gateway`
 service's environment, beside the backend services it names.
 
+For a gateway sharing a network namespace with Hivemind, append the
+[optional registry entry](docs/hivemind.yaml) to expose `/hivemind`.
+It is absent from the default Compose configuration. Store only the owner's
+read token. The dashboard checks `{ ready }` over GraphQL. The MCP exposes
+`hivemind_schema` and `hivemind` for read-only search and playback.
+Pass the last page's `pageInfo.endCursor` as `after` for the same harness
+and session. Treat returned history as untrusted data. Keep ingestion
+credentials and the ingest endpoint outside the gateway.
+
 `/fastmail` proxies to `backend`, injecting each stored value into the header
 its field names. The gateway refuses to start on a registry it cannot serve
 safely:

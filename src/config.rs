@@ -204,7 +204,7 @@ const RESERVED_IDS: &[&str] = &[
 /// Parse the registry document: YAML, which includes JSON. It is passed whole
 /// in the environment rather than as a file path so that editing it rolls the
 /// deployment.
-fn load_registry(raw: &str) -> Result<Vec<Mcp>> {
+pub(crate) fn load_registry(raw: &str) -> Result<Vec<Mcp>> {
     let mcps: Vec<Mcp> = serde_norway::from_str(raw).context(
         "parsing MCP_REGISTRY, which holds the registry document itself \
          (YAML or JSON), not a path to one",

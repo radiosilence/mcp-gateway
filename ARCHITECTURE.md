@@ -11,6 +11,11 @@ is the reference).
 
 ## The service
 
+The [Hivemind example](docs/hivemind.yaml) uses the same credential
+replacement as every other backend. The read token selects an owner database
+on each request. A session identifier or playback cursor grants no access.
+The dashboard calls the GraphQL endpoint directly for verification.
+
 `main.rs` reads the configuration (`Config::from_env`), opens the store, and
 serves one router: the web UI (`web::routes`), `/healthz`, the OAuth
 protected-resource metadata (`well_known`) and, at `/{id}`, the proxy to each

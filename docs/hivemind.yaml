@@ -1,0 +1,8 @@
+- id: hivemind
+  name: Hivemind
+  backend: http://127.0.0.1:8787/mcp
+  graphql: http://127.0.0.1:8787/graphql
+  credential_header: X-Hivemind-Token
+  verify:
+    query: "{ ready }"
+    path: ready

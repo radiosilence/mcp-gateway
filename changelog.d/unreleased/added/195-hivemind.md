@@ -1,0 +1,1 @@
+- **Optional Hivemind registry entry.** A gateway sharing the service's network namespace can expose private history search and playback with a per-user read token.
